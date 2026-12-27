@@ -1,6 +1,6 @@
 import { SUPABASE_URL as SU, SUPABASE_KEY as SK } from './config.js'
 import { PARTS, loadEntourage, saveEntourage } from './entourage-data.js'
-import { review, personRef, sponsorList, nameKey } from './sponsors.js'
+import { review, personRef, nameKey, couples } from './sponsors.js'
 const cloud = !!(SU && SK), logo = new URL('./assets/logo.webp', import.meta.url).href
 const $ = (s, r = document) => r.querySelector(s)
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]))
@@ -8,7 +8,7 @@ const uid = () => Math.random().toString(36).slice(2, 9)
 const LS = (k, v) => v === undefined ? JSON.parse(localStorage.getItem(k) || 'null') : localStorage.setItem(k, JSON.stringify(v))
 const app = $('#app')
 let sb
-const S = { tab: 'guests', guests: [], plan: null, dirty: false, saved: '', sel: null, pick: null, q: '', f: 'all', gq: '', gt: 'all', tf: 'all', un: true, exp: {}, zoom: 0, edit: null, ent: [], edirty: false, esaved: '' }
+const S = { tab: 'guests', guests: [], plan: null, dirty: false, saved: '', sel: null, pick: null, q: '', f: 'all', gq: '', gt: 'all', tf: 'all', un: true, exp: {}, zoom: 0, edit: null, ent: [], edirty: false, esaved: '', pairs: new Map() }
 
 // ---------- data ----------
 const TYPES = { parent: 'Parent', principal: 'Principal Sponsor', secondary: 'Secondary Sponsor', guest: 'Guest' }
@@ -60,7 +60,10 @@ const cname = (G, n) => (G?.comps?.[n - 1]?.name || '').trim()
 const who = k => { const [g, n] = key2(k), G = guest(g); return S.plan.names[k] || (G ? (n ? cname(G, n) || G.name + ' +' + n : G.name) : '') }
 const ini = s => s.split(/\s+/).filter(Boolean).slice(0, 2).map(w => w[0]).join('').toUpperCase()
 const lab = k => { const [g, n] = key2(k), nm = S.plan.names[k] || cname(guest(g), n); return nm ? ini(nm) : n ? '+' + n : ini(guest(g)?.name || '') }
-const hue = id => (S.guests.findIndex(g => g.id === id) * 67 + 20) % 360
+// principal sponsor couples share one colour and stay in entourage order
+const findPairs = () => S.pairs = couples(S.ent, review(S.ent, S.guests, S.plan.sponsors).rows)
+const hue = id => { const p = S.pairs.get(id); return p ? (p.i * 137 + 210) % 360 : (S.guests.findIndex(g => g.id === id) * 67 + 20) % 360 }
+const seq = id => { const p = S.pairs.get(id); return p ? p.i * 10 + p.pos : 1e6 }
 const seated = () => { const s = new Set(); Object.values(S.plan.seats).forEach(a => a.forEach(v => v && s.add(v))); return s }
 const missing = id => { const g = guest(id), s = seated(), r = []; for (let k = 0; k < g.guests; k++) s.has(id + ':' + k) || r.push(k); return r }
 const clean = () => { let c = 0; Object.values(S.plan.seats).forEach(a => a.forEach((v, i) => { if (v) { const [g, k] = key2(v), G = guest(g); if (!G || !G.attending || k >= G.guests) { a[i] = null; c = 1 } } })); return c }
@@ -125,12 +128,13 @@ function where() { const m = {}; S.plan.tables.forEach(t => (S.plan.seats[t.id] 
 const seatTxt = (g, w) => { if (!g.attending) return '—'; const e = Object.entries(w[g.id] || {}), n = e.reduce((a, [, c]) => a + c, 0); return n ? e.map(([t, c]) => esc(t) + (c > 1 ? ' ×' + c : '')).join(', ') + (n < g.guests ? ` · ${g.guests - n} unseated` : '') : '<em>Unassigned</em>' }
 const compTxt = g => (g.comps || []).length ? '<div class="cm">' + g.comps.map(c => esc(c.name || '—') + ' <em>(' + (c.seating === 'reserved' ? 'reserved' : 'free seating') + ')</em>').join('<br>') + '</div>' : ''
 function viewGuests() {
+  findPairs()
   const att = S.guests.filter(g => g.attending), head = att.reduce((a, g) => a + g.guests, 0), w = where(), sd = [...seated()].length
-  const rows = S.guests.filter(g => { const q = S.q.toLowerCase(); return (!q || (g.name + ' ' + g.message).toLowerCase().includes(q)) && ofType(g, S.tf) && (S.f === 'all' || (S.f === 'yes' && g.attending) || (S.f === 'no' && !g.attending) || (S.f === 'un' && g.attending && missing(g.id).length)) }).sort((a, b) => (b.at || '').localeCompare(a.at || ''))
+  const rows = S.guests.filter(g => { const q = S.q.toLowerCase(); return (!q || (g.name + ' ' + g.message).toLowerCase().includes(q)) && ofType(g, S.tf) && (S.f === 'all' || (S.f === 'yes' && g.attending) || (S.f === 'no' && !g.attending) || (S.f === 'un' && g.attending && missing(g.id).length)) }).sort((a, b) => (S.tf === 'principal' ? seq(a.id) - seq(b.id) : 0) || (b.at || '').localeCompare(a.at || ''))
   const todo = review(S.ent, S.guests, S.plan.sponsors).pending, auto = new Set(Object.values(S.plan.sponsors || {}).filter(l => l.auto).map(l => l.id))
   $('#main').innerHTML = `<div class="stats">${[['Replies', S.guests.length], ['Attending parties', att.length], ['Guests attending', head], ['Declined', S.guests.length - att.length], ['Seated', sd + ' / ' + head]].map(([a, b]) => `<div><b>${b}</b><span>${a}</span></div>`).join('')}</div>
 <div class="bar"><input id="q" placeholder="Search name or message" value="${esc(S.q)}"><select id="fl">${[['all', 'All replies'], ['yes', 'Attending'], ['no', 'Declined'], ['un', 'Needs seats']].map(([v, t]) => `<option value="${v}"${S.f === v ? ' selected' : ''}>${t}</option>`).join('')}</select><select id="tf" aria-label="Filter by guest type">${[['all', 'All guest types'], ...Object.entries(TYPES)].map(([v, t]) => `<option value="${v}"${S.tf === v ? ' selected' : ''}>${t}</option>`).join('')}</select><button class="btn" data-act="new">+ Add guest</button><button class="btn" data-act="sponsors">Sponsors &amp; parents${todo ? ` (${todo} to review)` : ''}</button><button class="btn ghost" data-act="csv">Export CSV</button></div>
-<div class="tw"><table><thead><tr><th>Name</th><th>Type</th><th>Reply</th><th>Party</th><th>Seating</th><th>Message</th><th>Received</th><th></th></tr></thead><tbody>${rows.map(g => `<tr><td>${esc(g.name)}${auto.has(g.id) ? ' <small class="auto" title="Added from the entourage list">auto</small>' : ''}${compTxt(g)}</td><td>${TYPES[g.type] || 'Guest'}</td><td><span class="tag ${g.attending ? 'y' : 'n'}">${g.attending ? 'Attending' : 'Declined'}</span></td><td>${g.guests}</td><td>${seatTxt(g, w)}</td><td class="m">${esc(g.message)}</td><td>${g.at ? new Date(g.at).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }) : ''}</td><td style="white-space:nowrap"><button class="btn ghost sm" data-act="edit" data-id="${g.id}">Edit</button> <button class="btn danger sm" data-act="del" data-id="${g.id}">Delete</button></td></tr>`).join('')}</tbody></table>${rows.length ? '' : '<div class="empty">No replies yet.</div>'}</div>`
+<div class="tw"><table><thead><tr><th>Name</th><th>Type</th><th>Reply</th><th>Party</th><th>Seating</th><th>Message</th><th>Received</th><th></th></tr></thead><tbody>${rows.map(g => `<tr><td>${S.pairs.has(g.id) ? `<i class="pdot" style="--c:hsl(${hue(g.id)} 55% 62%)" title="Couple"></i>` : ''}${esc(g.name)}${auto.has(g.id) ? ' <small class="auto" title="Added from the entourage list">auto</small>' : ''}${compTxt(g)}</td><td>${TYPES[g.type] || 'Guest'}</td><td><span class="tag ${g.attending ? 'y' : 'n'}">${g.attending ? 'Attending' : 'Declined'}</span></td><td>${g.guests}</td><td>${seatTxt(g, w)}</td><td class="m">${esc(g.message)}</td><td>${g.at ? new Date(g.at).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }) : ''}</td><td style="white-space:nowrap"><button class="btn ghost sm" data-act="edit" data-id="${g.id}">Edit</button> <button class="btn danger sm" data-act="del" data-id="${g.id}">Delete</button></td></tr>`).join('')}</tbody></table>${rows.length ? '' : '<div class="empty">No replies yet.</div>'}</div>`
   $('#q').oninput = e => { S.q = e.target.value; const p = e.target.selectionStart; viewGuests(); const q = $('#q'); q.focus(); q.setSelectionRange(p, p) }
   $('#fl').onchange = e => { S.f = e.target.value; viewGuests() }
   $('#tf').onchange = e => { S.tf = e.target.value; viewGuests() }
@@ -253,10 +257,17 @@ async function saveEnt() {
 }
 
 // ---------- seating plan ----------
+const turn = o => o.ang ? `transform:rotate(${o.ang}deg);` : ''
+const upright = a => a ? `rotate:${-a}deg;` : ''   // keeps names readable inside a turned table
+const deg = a => ((Math.round(a) % 360) + 360) % 360
+const look = i => (i.shape === 'round' ? 'border-radius:50%;' : i.shape === 'pill' ? 'border-radius:999px;' : '') + (/^#[0-9a-f]{6}$/i.test(i.color || '') ? `background:${i.color};border-style:solid;color:${parseInt(i.color.slice(1, 3), 16) * .3 + parseInt(i.color.slice(3, 5), 16) * .59 + parseInt(i.color.slice(5), 16) * .11 > 140 ? '#0B1F5C' : '#F8F3EA'};` : '')
+const handle = id => S.sel === id ? '<i class="rh" title="Drag to rotate">⟳</i>' : ''
+const turnBox = o => `<label>Rotation (degrees)<input type="number" data-p="ang" min="-360" max="360" step="15" value="${o.ang || 0}"></label><div class="row"><button class="btn ghost sm" data-act="rot" data-v="-15">⟲ 15°</button><button class="btn ghost sm" data-act="rot" data-v="15">⟳ 15°</button><button class="btn ghost sm" data-act="rot" data-v="90">⟳ 90°</button></div>`
 const ofType = (g, t) => t === 'all' || g?.type === t
-const KINDS = { stage: ['Stage', 440, 90], dance: ['Dance floor', 360, 260], door: ['Entrance', 200, 50], buffet: ['Buffet', 300, 60], bar: ['Bar', 200, 60], cake: ['Cake', 90, 90], photo: ['Photo booth', 140, 100], label: ['Label', 160, 40] }
+const KINDS = { stage: ['Stage', 440, 90], dance: ['Dance floor', 360, 260], door: ['Entrance', 200, 50], buffet: ['Buffet', 300, 60], bar: ['Bar', 200, 60], cake: ['Cake', 90, 90], photo: ['Photo booth', 140, 100], label: ['Label', 160, 40], custom: ['Custom element', 160, 100] }
 const fit = () => Math.min(1, (($('#stage')?.clientWidth || 1200) - 26) / S.plan.w), sc = () => S.zoom || fit()
 function viewPlan() {
+  findPairs()
   $('#main').innerHTML = `<div class="pl"><aside class="gl"><h4>Guests to seat</h4><select id="gt-f" aria-label="Filter by guest type"></select><input id="gq" placeholder="Search" value="${esc(S.gq)}"><label style="font-size:.9rem;display:block;margin-bottom:.6rem"><input type="checkbox" id="un" ${S.un ? 'checked' : ''} style="width:auto;display:inline;margin-right:.3rem">Unseated only</label><div id="glist"></div></aside>
 <section class="ctr"><div class="tb"><button class="btn sm" data-act="addt" data-v="round">+ Round table</button><button class="btn sm" data-act="addt" data-v="rect">+ Long table</button><select id="adde"><option value="">+ Add element…</option>${Object.entries(KINDS).map(([k, v]) => `<option value="${k}">${v[0]}</option>`).join('')}</select><button class="btn ghost sm" data-act="sponsors">Sponsors &amp; parents</button><button class="btn ghost sm" data-act="auto">Auto-seat</button><button class="btn ghost sm" data-act="clr">Clear seats</button><button class="btn ghost sm" data-act="zo">−</button><button class="btn ghost sm" data-act="zf">Fit</button><button class="btn ghost sm" data-act="zi">+</button><button class="btn ghost sm" data-act="print">Print</button><span id="hint" hidden></span></div>
 <div id="stage"><div id="fw"><div id="floor"></div></div></div></section><aside class="insp" id="insp"></aside></div><div id="plist"></div>`
@@ -282,19 +293,22 @@ function members(g) {
   }).join('')
 }
 function glist() {
+  // a couple counts as "to seat" while either partner is, so they don't drift apart in the list
+  const waiting = new Set([...S.pairs].filter(([id]) => guest(id)?.attending && missing(id).length).map(([, p]) => p.i))
+  const open = x => x.m || waiting.has(S.pairs.get(x.g.id)?.i) ? 0 : 1
   const n = t => S.guests.filter(g => g.attending && (t === 'all' || g.type === t)).reduce((a, g) => a + missing(g.id).length, 0)
   $('#gt-f').innerHTML = [['all', 'All guest types'], ...Object.entries(TYPES)].map(([v, t]) => `<option value="${v}"${S.gt === v ? ' selected' : ''}>${t} (${n(v)} to seat)</option>`).join('')
-  const q = S.gq.toLowerCase(), l = S.guests.filter(g => g.attending && ofType(g, S.gt) && (!q || g.name.toLowerCase().includes(q) || (g.comps || []).some(c => (c.name || '').toLowerCase().includes(q)))).map(g => ({ g, m: missing(g.id).length })).filter(x => !S.un || x.m).sort((a, b) => (!a.m) - (!b.m) || a.g.name.localeCompare(b.g.name))
+  const q = S.gq.toLowerCase(), l = S.guests.filter(g => g.attending && ofType(g, S.gt) && (!q || g.name.toLowerCase().includes(q) || (g.comps || []).some(c => (c.name || '').toLowerCase().includes(q)))).map(g => ({ g, m: missing(g.id).length })).filter(x => !S.un || x.m).sort((a, b) => open(a) - open(b) || seq(a.g.id) - seq(b.g.id) || a.g.name.localeCompare(b.g.name))
   $('#glist').innerHTML = l.map(({ g, m }) => `<div class="gw"><div class="chip${S.pick === g.id ? ' pick' : ''}${m ? '' : ' done'}" draggable="true" data-act="pick" data-id="${g.id}" data-full="${esc(g.name)}" style="--c:hsl(${hue(g.id)} 55% 62%)">${g.guests > 1 ? `<button class="tg" data-act="exp" data-id="${g.id}" title="Show / seat individually">${isExp(g) ? '▾' : '▸'}</button>` : ''}<i class="dot"></i><span>${esc(g.name)}</span><em>×${g.guests}</em><b>${m ? m + ' to seat' : '✓'}</b></div>${isExp(g) ? `<div class="mems">${members(g)}</div>` : ''}</div>`).join('') || '<div class="tip">Nobody to show.</div>'
   const h = $('#hint'); if (h) { h.hidden = !S.pick || !pgood(S.pick); if (!h.hidden) h.innerHTML = `Seating ${esc(pname(S.pick))} – click a table or a seat <button class="btn sm" data-act="pick" data-id="${S.pick}">Cancel</button>` }
 }
 function floor() {
   const p = S.plan, s = sc(), fw = $('#fw'), fl = $('#floor')
   fw.style.cssText = `width:${p.w * s}px;height:${p.h * s}px`; fl.style.cssText = `width:${p.w}px;height:${p.h}px;transform:scale(${s})`
-  fl.innerHTML = p.items.map(i => `<div class="itm k-${i.kind}" data-id="${i.id}" style="left:${i.x}px;top:${i.y}px;width:${i.w}px;height:${i.h}px;${S.sel === i.id ? 'outline:3px solid #B98A3E;' : ''}">${esc(i.label)}</div>`).join('') +
+  fl.innerHTML = p.items.map(i => `<div class="itm k-${i.kind}" data-id="${i.id}" style="left:${i.x}px;top:${i.y}px;width:${i.w}px;height:${i.h}px;${turn(i)}${look(i)}${S.sel === i.id ? 'outline:3px solid #B98A3E;' : ''}"><span>${esc(i.label)}</span>${handle(i.id)}</div>`).join('') +
     p.tables.map(t => {
       const g = geo(t), a = seatsOf(t.id), n = a.filter(Boolean).length
-      return `<div class="tbl${S.sel === t.id ? ' sel' : ''}" data-id="${t.id}" style="left:${t.x}px;top:${t.y}px;width:${g.w}px;height:${g.h}px"><div class="body ${t.shape}" style="left:${g.b.x}px;top:${g.b.y}px;width:${g.b.w}px;height:${g.b.h}px"><b>${esc(t.name)}</b><small>${n}/${t.seats}</small></div>${g.p.map(([x, y], i) => { const k = a[i]; return `<i class="seat${k ? ' on' : ''}${k && !ofType(guest(key2(k)[0]), S.gt) ? ' dim' : ''}" data-i="${i}" data-t="${t.id}" style="left:${x}px;top:${y}px${k ? ';--c:hsl(' + hue(key2(k)[0]) + ' 55% 62%)' : ''}" data-full="${esc(k ? who(k) : 'Seat ' + (i + 1))}">${k ? esc(lab(k)) : ''}</i>` }).join('')}</div>`
+      return `<div class="tbl${S.sel === t.id ? ' sel' : ''}" data-id="${t.id}" style="left:${t.x}px;top:${t.y}px;width:${g.w}px;height:${g.h}px;${turn(t)}"><div class="body ${t.shape}" style="left:${g.b.x}px;top:${g.b.y}px;width:${g.b.w}px;height:${g.b.h}px"><div style="${upright(t.ang)}"><b>${esc(t.name)}</b><br><small>${n}/${t.seats}</small></div></div>${g.p.map(([x, y], i) => { const k = a[i]; return `<i class="seat${k ? ' on' : ''}${k && !ofType(guest(key2(k)[0]), S.gt) ? ' dim' : ''}" data-i="${i}" data-t="${t.id}" style="${upright(t.ang)}left:${x}px;top:${y}px${k ? ';--c:hsl(' + hue(key2(k)[0]) + ' 55% 62%)' : ''}" data-full="${esc(k ? who(k) : 'Seat ' + (i + 1))}">${k ? esc(lab(k)) : ''}</i>` }).join('')}${handle(t.id)}</div>`
     }).join('')
 }
 function insp() {
@@ -302,14 +316,14 @@ function insp() {
   if (!o) { el.innerHTML = `<h3>Room</h3><label>Width (px)<input type="number" data-room="w" value="${p.w}" min="600" max="3000" step="50"></label><label>Height (px)<input type="number" data-room="h" value="${p.h}" min="400" max="2400" step="50"></label><p class="tip">Drag a guest onto a table to seat their whole party, or expand a sponsor (▸) and drag each companion to any table or seat. Drag a seated dot onto another seat to move or swap, or back onto the guest list to unseat. Drag tables to arrange them. Don’t forget to save.</p>`; return }
   if (tbl(o.id)) {
     const a = seatsOf(o.id)
-    el.innerHTML = `<h3>Table</h3><label>Name<input data-p="name" value="${esc(o.name)}"></label><label>Shape<select data-p="shape"><option value="round"${o.shape === 'round' ? ' selected' : ''}>Round</option><option value="rect"${o.shape === 'rect' ? ' selected' : ''}>Long</option></select></label><label>Seats<input type="number" data-p="seats" min="1" max="24" value="${o.seats}"></label><div class="row">${o.shape === 'rect' ? '<button class="btn ghost sm" data-act="rot">Rotate</button>' : ''}<button class="btn ghost sm" data-act="dup">Duplicate</button><button class="btn danger sm" data-act="delsel">Delete</button></div><h4>Seated (${a.filter(Boolean).length}/${o.seats})</h4><ol class="occ">${a.map((v, i) => `<li><span>${i + 1}</span>${v ? `<input data-sn="${v}" value="${esc(who(v))}"><button data-act="unseat" data-t="${o.id}" data-i="${i}" title="Unseat">×</button>` : '<em>Empty</em>'}</li>`).join('')}</ol>`
-  } else el.innerHTML = `<h3>Element</h3><label>Label<input data-p="label" value="${esc(o.label)}"></label><label>Width<input type="number" data-p="w" min="20" max="1400" step="10" value="${o.w}"></label><label>Height<input type="number" data-p="h" min="20" max="1400" step="10" value="${o.h}"></label><div class="row"><button class="btn ghost sm" data-act="dup">Duplicate</button><button class="btn danger sm" data-act="delsel">Delete</button></div>`
+    el.innerHTML = `<h3>Table</h3><label>Name<input data-p="name" value="${esc(o.name)}"></label><label>Shape<select data-p="shape"><option value="round"${o.shape === 'round' ? ' selected' : ''}>Round</option><option value="rect"${o.shape === 'rect' ? ' selected' : ''}>Long</option></select></label><label>Seats<input type="number" data-p="seats" min="1" max="24" value="${o.seats}"></label>${turnBox(o)}<div class="row"><button class="btn ghost sm" data-act="dup">Duplicate</button><button class="btn danger sm" data-act="delsel">Delete</button></div><h4>Seated (${a.filter(Boolean).length}/${o.seats})</h4><ol class="occ">${a.map((v, i) => `<li><span>${i + 1}</span>${v ? `<input data-sn="${v}" value="${esc(who(v))}"><button data-act="unseat" data-t="${o.id}" data-i="${i}" title="Unseat">×</button>` : '<em>Empty</em>'}</li>`).join('')}</ol>`
+  } else el.innerHTML = `<h3>Element</h3><label>Label<input data-p="label" value="${esc(o.label)}"></label><label>Width<input type="number" data-p="w" min="20" max="1400" step="10" value="${o.w}"></label><label>Height<input type="number" data-p="h" min="20" max="1400" step="10" value="${o.h}"></label><label>Shape<select data-p="shape">${[['rect', 'Rectangle'], ['pill', 'Rounded'], ['round', 'Circle / oval']].map(([v, t]) => `<option value="${v}"${(o.shape || 'rect') === v ? ' selected' : ''}>${t}</option>`).join('')}</select></label><label>Color<input type="color" data-p="color" value="${o.color || '#e2be78'}"></label>${turnBox(o)}<div class="row"><button class="btn ghost sm" data-act="dup">Duplicate</button><button class="btn danger sm" data-act="delsel">Delete</button></div>`
 }
 function plist() {
   const un = S.guests.filter(g => g.attending).flatMap(g => missing(g.id).map(k => k ? cname(g, k) || g.name + ' +' + k : g.name))
   $('#plist').innerHTML = S.plan.tables.map(t => `<section><h4>${esc(t.name)}</h4><ol>${seatsOf(t.id).filter(Boolean).map(k => `<li>${esc(who(k))}</li>`).join('')}</ol></section>`).join('') + (un.length ? `<section class="un"><h4>Unseated</h4>${esc(un.join(', '))}</section>` : '')
 }
-const refresh = () => { glist(); floor(); insp(); plist() }
+const refresh = () => { findPairs(); glist(); floor(); insp(); plist() }
 const select = id => { S.sel = id; floor(); insp() }
 
 function seatParty(gid, tid, at, quiet, only) {
@@ -325,11 +339,21 @@ function seatParty(gid, tid, at, quiet, only) {
 // a pick is either a party id ("gid") or one person ("gid:k")
 function seatPick(p, tid, at) { if (p.includes(':')) { const [g, k] = key2(p); return seatParty(g, tid, at, 0, [k]) } return seatParty(p, tid, at) }
 function autoSeat() {
-  S.guests.filter(g => g.attending && ofType(g, S.gt)).sort((a, b) => b.guests - a.guests).forEach(g => {
-    for (let need = missing(g.id).length; need > 0;) {
-      const fr = t => seatsOf(t.id).filter(v => !v).length, ts = [...S.plan.tables].filter(t => fr(t)).sort((a, b) => fr(a) - fr(b)), t = ts.find(t => fr(t) >= need) || ts[ts.length - 1]
-      if (!t) break; const n = seatParty(g.id, t.id, undefined, 1); if (!n) break; need -= n
-    }
+  findPairs()
+  const units = new Map()
+  S.guests.filter(g => g.attending && ofType(g, S.gt)).forEach(g => { const k = S.pairs.has(g.id) ? 'c' + S.pairs.get(g.id).i : g.id; units.set(k, [...units.get(k) || [], g]) })
+  const size = u => u.reduce((a, g) => a + g.guests, 0), free = t => seatsOf(t.id).filter(v => !v).length
+  // couples first, in entourage order; then everyone else, biggest parties first
+  ;[...units.values()].map(u => u.sort((a, b) => seq(a.id) - seq(b.id))).sort((a, b) => seq(a[0].id) - seq(b[0].id) || size(b) - size(a)).forEach(u => {
+    const want = u.reduce((a, g) => a + missing(g.id).length, 0); if (!want) return
+    const mate = S.plan.tables.find(t => seatsOf(t.id).some(v => v && u.some(g => g.id === key2(v)[0])))   // join a partner already seated
+    const home = mate && free(mate) >= want ? mate : S.plan.tables.filter(t => free(t) >= want).sort((a, b) => free(a) - free(b))[0]
+    u.forEach(g => {
+      for (let need = missing(g.id).length; need > 0;) {
+        const ts = S.plan.tables.filter(t => free(t)).sort((a, b) => free(a) - free(b)), t = home && free(home) ? home : ts.find(t => free(t) >= need) || ts[ts.length - 1]
+        if (!t) break; const n = seatParty(g.id, t.id, undefined, 1); if (!n) break; need -= n
+      }
+    })
   })
   S.pick = null; refresh(); toast((S.gt === 'all' ? 'Guests' : TYPES[S.gt] + ' parties') + ' seated – adjust anything you like')
 }
@@ -338,21 +362,31 @@ function addTable(shape) {
   const t = { id: 't' + uid(), name: 'Table ' + n, shape, seats: shape === 'round' ? 8 : 10, rot: 0, x: 60 + (k * 40) % 320, y: 140 + (k * 40) % 240 }
   S.plan.tables.push(t); S.sel = t.id; dirty(); refresh()
 }
-function addItem(kind) { if (!kind) return; const [label, w, h] = KINDS[kind], i = { id: 'i' + uid(), kind, label, x: 200, y: 200, w, h }; S.plan.items.push(i); S.sel = i.id; dirty(); refresh() }
+function addItem(kind) { if (!kind) return; const [label, w, h] = KINDS[kind], i = { id: 'i' + uid(), kind, label, x: 200, y: 200, w, h }; S.plan.items.push(i); S.sel = i.id; dirty(); refresh(); if (kind === 'custom') $('[data-p=label]').select() }
 
 // pointer interactions on the floor
 function down(e) {
   const el = e.target.closest('.tbl,.itm'), seat = e.target.closest('.seat'); if (!el) { if (S.sel) select(null); return }
   const id = el.dataset.id, o = obj(id)
+  if (e.target.closest('.rh')) return spin(e, el, o)
   if (seat?.classList.contains('on') && !S.pick) return seatDrag(e, seat)
   const sx = e.clientX, sy = e.clientY, x0 = o.x, y0 = o.y; let mv = 0
   const m = ev => {
     const dx = (ev.clientX - sx) / sc(), dy = (ev.clientY - sy) / sc(); if (!mv && Math.hypot(dx, dy) * sc() < 4) return; mv = 1
-    o.x = Math.round(Math.min(Math.max(0, x0 + dx), S.plan.w - el.offsetWidth) / 10) * 10; o.y = Math.round(Math.min(Math.max(0, y0 + dy), S.plan.h - el.offsetHeight) / 10) * 10
+    const a = (o.ang || 0) * Math.PI / 180, c = Math.abs(Math.cos(a)), s = Math.abs(Math.sin(a)), w = el.offsetWidth, h = el.offsetHeight
+    const ox = (w * c + h * s - w) / 2, oy = (w * s + h * c - h) / 2   // how far the turned shape sticks out
+    o.x = Math.round(Math.min(Math.max(ox, x0 + dx), S.plan.w - w - ox) / 10) * 10; o.y = Math.round(Math.min(Math.max(oy, y0 + dy), S.plan.h - h - oy) / 10) * 10
     el.style.left = o.x + 'px'; el.style.top = o.y + 'px'
   }
   const u = () => { removeEventListener('pointermove', m); removeEventListener('pointerup', u); if (mv) { dirty(); if (S.sel !== id) select(id) } else if (S.pick && pgood(S.pick) && tbl(id)) seatPick(S.pick, id, seat ? +seat.dataset.i : undefined); else select(id) }
   addEventListener('pointermove', m); addEventListener('pointerup', u)
+}
+function spin(e, el, o) {
+  e.preventDefault()
+  const r = el.getBoundingClientRect(), cx = r.left + r.width / 2, cy = r.top + r.height / 2; let moved = 0
+  const m = ev => { moved = 1; o.ang = deg(Math.round(Math.atan2(ev.clientX - cx, cy - ev.clientY) * 36 / Math.PI) * 5); el.style.transform = `rotate(${o.ang}deg)` }
+  const u = () => { removeEventListener('pointermove', m); removeEventListener('pointerup', u); removeEventListener('pointercancel', u); if (moved) { dirty(); refresh() } }
+  addEventListener('pointermove', m); addEventListener('pointerup', u); addEventListener('pointercancel', u)
 }
 function seatDrag(e, seat) {
   const t = seat.dataset.t, i = +seat.dataset.i; let gh = null
@@ -386,7 +420,7 @@ const acts = {
   iadd: b => { const g = eg(b); g.items.push(''); edirty(); viewEnt(); const l = document.querySelectorAll('.eg')[S.ent.indexOf(g)]; l?.querySelector('li:last-child input')?.focus() },
   idel: b => { eg(b).items.splice(ei(b), 1); edirty(); viewEnt() },
   iup: b => { move(eg(b).items, ei(b), -1) && (edirty(), viewEnt()) }, idn: b => { move(eg(b).items, ei(b), 1) && (edirty(), viewEnt()) },
-  rot: () => { const t = tbl(S.sel); t.rot = t.rot ? 0 : 1; dirty(); refresh() },
+  rot: b => { const o = obj(S.sel); o.ang = deg((o.ang || 0) + +b.dataset.v); dirty(); refresh() },
   unseat: b => { seatsOf(b.dataset.t)[+b.dataset.i] = null; dirty(); refresh() },
   dup: () => { const o = obj(S.sel), c = { ...JSON.parse(JSON.stringify(o)), id: (tbl(o.id) ? 't' : 'i') + uid(), x: o.x + 30, y: o.y + 30 }; if (tbl(o.id)) { c.name = o.name + ' copy'; S.plan.tables.push(c) } else S.plan.items.push(c); S.sel = c.id; dirty(); refresh() },
   delsel: async () => { const o = obj(S.sel); if (!o) return; if (tbl(o.id)) { if (seatsOf(o.id).some(Boolean) && !await ask('Seated guests at this table will become unseated. Delete it?', { title: 'Delete table', ok: 'Delete', danger: true })) return; S.plan.tables = S.plan.tables.filter(t => t.id !== o.id); delete S.plan.seats[o.id] } else S.plan.items = S.plan.items.filter(i => i.id !== o.id); S.sel = null; dirty(); refresh() }
@@ -405,7 +439,7 @@ app.addEventListener('change', e => {
   if (d.eg === 'part') { eg(el).part = el.value; edirty(); return }
   if (d.room) { S.plan[d.room] = Math.min(3000, Math.max(400, +el.value || 900)); dirty(); floor() }
   else if (d.sn) { const dflt = (g => key2(d.sn)[1] ? cname(g, key2(d.sn)[1]) || g.name + ' +' + key2(d.sn)[1] : g.name)(guest(key2(d.sn)[0])), v = el.value.trim(); v && v !== dflt ? S.plan.names[d.sn] = v : delete S.plan.names[d.sn]; dirty(); refresh() }
-  else if (d.p && S.sel) { const o = obj(S.sel); let v = el.value; if (el.type === 'number') v = Math.max(+el.min, Math.min(+el.max, Math.round(+v) || +el.min)); o[d.p] = v; dirty(); refresh() }
+  else if (d.p && S.sel) { const o = obj(S.sel); let v = el.value; if (el.type === 'number') v = d.p === 'ang' ? deg(+v || 0) : Math.max(+el.min, Math.min(+el.max, Math.round(+v) || +el.min)); o[d.p] = v; dirty(); refresh() }
 })
 addEventListener('keydown', e => {
   if ((e.ctrlKey || e.metaKey) && e.key === 's') { e.preventDefault(); (S.tab === 'plan' || S.tab === 'ent') && acts.save() }

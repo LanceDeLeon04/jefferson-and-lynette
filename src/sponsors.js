@@ -67,3 +67,17 @@ export function review(entourage, guests, links = {}) {
   }
   return { rows, people, pending: rows.filter(r => !r.linked || r.replacement).length }
 }
+
+// Principal sponsor couples ("A & B" on the entourage list): rsvpId -> { i: couple number, pos: place in the couple }
+export function couples(entourage, rows) {
+  const map = new Map(), byKey = new Map(rows.map(r => [r.key, r]))
+  let i = 0
+  for (const g of entourage.filter(g => g.part === 'principal'))
+    for (const item of g.items) {
+      const names = item.split(/\s*&\s*/).filter(Boolean)
+      if (names.length < 2) continue
+      names.forEach((n, pos) => { const r = byKey.get(nameKey(n)); if (r?.person && (r.linked || r.sure === 2) && !map.has(r.person.id)) map.set(r.person.id, { i, pos }) })
+      i++
+    }
+  return map
+}
