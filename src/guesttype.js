@@ -5,6 +5,12 @@
 // `**bold**` marks the phrase to emphasise in the reminder.
 const MORE = 'Additional companions are most welcome and may be seated in our free-seating area.'
 export const GUEST_TYPES = {
+  parent: {
+    label: 'Parent of the Couple',
+    reserved: 4,
+    lead: 'Each parent of the couple is graciously provided **4 reserved seats** for companions, in addition to your own.',
+    more: MORE
+  },
   principal: {
     label: 'Principal Sponsor',
     reserved: 4,

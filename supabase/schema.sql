@@ -3,7 +3,7 @@ create table if not exists public.rsvps (
   name text not null check (char_length(name) between 1 and 120),
   attending boolean not null,
   guests int not null default 1 check (guests between 1 and 10),
-  guest_type text not null default 'guest' check (guest_type in ('principal','secondary','guest')),
+  guest_type text not null default 'guest' check (guest_type in ('parent','principal','secondary','guest')),
   companions jsonb not null default '[]',
   message text check (char_length(message) <= 600),
   created_at timestamptz not null default now()

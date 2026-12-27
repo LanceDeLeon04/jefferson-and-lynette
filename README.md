@@ -38,6 +38,12 @@ One-time setup (the portal is protected by Supabase login):
 
 `npm run build` outputs all pages (`index.html`, `gift.html`, `admin.html`); `build:single` only the invitation (no gift page, so use `npm run build` to deploy the QR gift page).
 
+## Parents, sponsors and automatic RSVPs
+- Run `supabase/migration-parents.sql` once **before deploying** (adds the "parent" guest type; no data is changed).
+- On sign-in the admin opens **Sponsors & parents** while any name on the entourage list is unaccounted for. Tick the names that already RSVP'd; the rest are added as attending, party of 1, when you press **Confirm**. It can be reopened from the Guests and Seating plan tabs.
+- If an automatically added person later replies on the invitation under the same name, the dialog offers to replace the automatic entry with their reply and keep their seat.
+- Ticks are saved in the existing `seating` record.
+
 ## Gift QR page
 `gift.html` shows the BPI InstaPay QR (`public/gift-qr.png`). To change the QR, replace that file. The Gift section button on the main page links to it.
 

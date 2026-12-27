@@ -1,5 +1,6 @@
 import { SUPABASE_URL as SU, SUPABASE_KEY as SK } from './config.js'
 import { PARTS, loadEntourage, saveEntourage } from './entourage-data.js'
+import { review, personRef, sponsorList, nameKey } from './sponsors.js'
 const cloud = !!(SU && SK), logo = new URL('./assets/logo.webp', import.meta.url).href
 const $ = (s, r = document) => r.querySelector(s)
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]))
@@ -7,10 +8,10 @@ const uid = () => Math.random().toString(36).slice(2, 9)
 const LS = (k, v) => v === undefined ? JSON.parse(localStorage.getItem(k) || 'null') : localStorage.setItem(k, JSON.stringify(v))
 const app = $('#app')
 let sb
-const S = { tab: 'guests', guests: [], plan: null, dirty: false, saved: '', sel: null, pick: null, q: '', f: 'all', gq: '', un: true, exp: {}, zoom: 0, edit: null, ent: [], edirty: false, esaved: '' }
+const S = { tab: 'guests', guests: [], plan: null, dirty: false, saved: '', sel: null, pick: null, q: '', f: 'all', gq: '', gt: 'all', tf: 'all', un: true, exp: {}, zoom: 0, edit: null, ent: [], edirty: false, esaved: '' }
 
 // ---------- data ----------
-const TYPES = { principal: 'Principal Sponsor', secondary: 'Secondary Sponsor', guest: 'Guest' }
+const TYPES = { parent: 'Parent', principal: 'Principal Sponsor', secondary: 'Secondary Sponsor', guest: 'Guest' }
 const map = r => ({ id: r.id, name: r.name, attending: r.attending, guests: r.guests, type: r.guest_type || 'guest', comps: r.companions || [], message: r.message || '', at: r.created_at })
 const db = {
   async guests() {
@@ -23,6 +24,15 @@ const db = {
   async savePlan(p) { if (cloud) { const { error } = await sb.from('seating').upsert({ id: 1, plan: p, updated_at: new Date().toISOString() }); if (error) throw error } else LS('jl-seating', p) }
 }
 const pl = () => !cloud && LS('jl-admin-guests', S.guests)
+const row = g => ({ name: g.name, attending: g.attending, guests: g.guests, guest_type: g.type, companions: g.comps, message: g.message })
+async function addMany(list) {
+  if (!list.length) return []
+  let added
+  if (cloud) { const { data, error } = await sb.from('rsvps').insert(list.map(row)).select(); if (error) throw error; added = data.map(map) }
+  else added = list.map(g => ({ ...g, id: uid(), at: new Date().toISOString() }))
+  S.guests.push(...added); pl()
+  return added
+}
 async function addGuest(g) {
   if (cloud) { const { data, error } = await sb.from('rsvps').insert({ name: g.name, attending: g.attending, guests: g.guests, guest_type: g.type, companions: g.comps, message: g.message }).select().single(); if (error) throw error; S.guests.push(map(data)) }
   else { S.guests.push({ ...g, id: uid(), at: new Date().toISOString() }); pl() }
@@ -89,7 +99,7 @@ function shell() {
 <div class="act"><span id="st"></span><button class="btn" data-act="save" id="sv">Save layout</button>${cloud ? '<button class="btn ghost" data-act="out">Sign out</button>' : ''}</div></header>
 ${cloud ? '' : '<div class="note">Supabase isn’t configured – data is kept in this browser only.</div>'}
 <main id="main"></main>
-<dialog id="dlg"><form id="gf"><h3 id="gt">Guest</h3><label>Name<input name="name" required maxlength="120"></label><label>Guest type<select name="type"><option value="principal">Principal Sponsor</option><option value="secondary">Secondary Sponsor</option><option value="guest">Guest</option></select></label><label>Reply<select name="att"><option value="1">Attending</option><option value="0">Declined</option></select></label><label>Party size<input name="n" type="number" min="1" max="10" value="1"></label><label>Message<textarea name="msg" rows="3" maxlength="600"></textarea></label><div class="row"><button type="button" class="btn ghost" data-act="dclose">Cancel</button><button class="btn">Save</button></div></form></dialog><div id="toast"></div>`
+<dialog id="dlg"><form id="gf"><h3 id="gt">Guest</h3><label>Name<input name="name" required maxlength="120"></label><label>Guest type<select name="type"><option value="parent">Parent</option><option value="principal">Principal Sponsor</option><option value="secondary">Secondary Sponsor</option><option value="guest">Guest</option></select></label><label>Reply<select name="att"><option value="1">Attending</option><option value="0">Declined</option></select></label><label>Party size<input name="n" type="number" min="1" max="10" value="1"></label><label>Message<textarea name="msg" rows="3" maxlength="600"></textarea></label><div class="row"><button type="button" class="btn ghost" data-act="dclose">Cancel</button><button class="btn">Save</button></div></form></dialog><div id="toast"></div>`
   $('#gf').onsubmit = async e => {
     e.preventDefault(); const f = e.target, g = { name: f.name.value.trim(), attending: f.att.value === '1', guests: Math.min(10, Math.max(1, +f.n.value || 1)), type: f.type.value, message: f.msg.value.trim() }
     const old = S.edit ? guest(S.edit).comps || [] : []; g.comps = Array.from({ length: g.guests - 1 }, (_, i) => old[i] || { name: '', seating: 'free' })
@@ -102,6 +112,7 @@ async function init() {
   catch (e) { $('#main').innerHTML = `<div class="empty">Couldn’t load data${cloud ? ' – this account may not be an authorised admin (run <b>supabase/admin.sql</b> with your email).' : '.'}<br><br><button class="btn" data-act="out">Sign out</button></div>`; return }
   if (clean()) S.dirty = true
   render()
+  if (review(S.ent, S.guests, S.plan.sponsors).pending) sponsorDlg()
 }
 function render() {
   document.querySelectorAll('.tabs button').forEach(b => b.classList.toggle('on', b.dataset.v === S.tab))
@@ -115,12 +126,14 @@ const seatTxt = (g, w) => { if (!g.attending) return '—'; const e = Object.ent
 const compTxt = g => (g.comps || []).length ? '<div class="cm">' + g.comps.map(c => esc(c.name || '—') + ' <em>(' + (c.seating === 'reserved' ? 'reserved' : 'free seating') + ')</em>').join('<br>') + '</div>' : ''
 function viewGuests() {
   const att = S.guests.filter(g => g.attending), head = att.reduce((a, g) => a + g.guests, 0), w = where(), sd = [...seated()].length
-  const rows = S.guests.filter(g => { const q = S.q.toLowerCase(); return (!q || (g.name + ' ' + g.message).toLowerCase().includes(q)) && (S.f === 'all' || (S.f === 'yes' && g.attending) || (S.f === 'no' && !g.attending) || (S.f === 'un' && g.attending && missing(g.id).length)) }).sort((a, b) => (b.at || '').localeCompare(a.at || ''))
+  const rows = S.guests.filter(g => { const q = S.q.toLowerCase(); return (!q || (g.name + ' ' + g.message).toLowerCase().includes(q)) && ofType(g, S.tf) && (S.f === 'all' || (S.f === 'yes' && g.attending) || (S.f === 'no' && !g.attending) || (S.f === 'un' && g.attending && missing(g.id).length)) }).sort((a, b) => (b.at || '').localeCompare(a.at || ''))
+  const todo = review(S.ent, S.guests, S.plan.sponsors).pending, auto = new Set(Object.values(S.plan.sponsors || {}).filter(l => l.auto).map(l => l.id))
   $('#main').innerHTML = `<div class="stats">${[['Replies', S.guests.length], ['Attending parties', att.length], ['Guests attending', head], ['Declined', S.guests.length - att.length], ['Seated', sd + ' / ' + head]].map(([a, b]) => `<div><b>${b}</b><span>${a}</span></div>`).join('')}</div>
-<div class="bar"><input id="q" placeholder="Search name or message" value="${esc(S.q)}"><select id="fl">${[['all', 'All replies'], ['yes', 'Attending'], ['no', 'Declined'], ['un', 'Needs seats']].map(([v, t]) => `<option value="${v}"${S.f === v ? ' selected' : ''}>${t}</option>`).join('')}</select><button class="btn" data-act="new">+ Add guest</button><button class="btn ghost" data-act="csv">Export CSV</button></div>
-<div class="tw"><table><thead><tr><th>Name</th><th>Type</th><th>Reply</th><th>Party</th><th>Seating</th><th>Message</th><th>Received</th><th></th></tr></thead><tbody>${rows.map(g => `<tr><td>${esc(g.name)}${compTxt(g)}</td><td>${TYPES[g.type] || 'Guest'}</td><td><span class="tag ${g.attending ? 'y' : 'n'}">${g.attending ? 'Attending' : 'Declined'}</span></td><td>${g.guests}</td><td>${seatTxt(g, w)}</td><td class="m">${esc(g.message)}</td><td>${g.at ? new Date(g.at).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }) : ''}</td><td style="white-space:nowrap"><button class="btn ghost sm" data-act="edit" data-id="${g.id}">Edit</button> <button class="btn danger sm" data-act="del" data-id="${g.id}">Delete</button></td></tr>`).join('')}</tbody></table>${rows.length ? '' : '<div class="empty">No replies yet.</div>'}</div>`
+<div class="bar"><input id="q" placeholder="Search name or message" value="${esc(S.q)}"><select id="fl">${[['all', 'All replies'], ['yes', 'Attending'], ['no', 'Declined'], ['un', 'Needs seats']].map(([v, t]) => `<option value="${v}"${S.f === v ? ' selected' : ''}>${t}</option>`).join('')}</select><select id="tf" aria-label="Filter by guest type">${[['all', 'All guest types'], ...Object.entries(TYPES)].map(([v, t]) => `<option value="${v}"${S.tf === v ? ' selected' : ''}>${t}</option>`).join('')}</select><button class="btn" data-act="new">+ Add guest</button><button class="btn" data-act="sponsors">Sponsors &amp; parents${todo ? ` (${todo} to review)` : ''}</button><button class="btn ghost" data-act="csv">Export CSV</button></div>
+<div class="tw"><table><thead><tr><th>Name</th><th>Type</th><th>Reply</th><th>Party</th><th>Seating</th><th>Message</th><th>Received</th><th></th></tr></thead><tbody>${rows.map(g => `<tr><td>${esc(g.name)}${auto.has(g.id) ? ' <small class="auto" title="Added from the entourage list">auto</small>' : ''}${compTxt(g)}</td><td>${TYPES[g.type] || 'Guest'}</td><td><span class="tag ${g.attending ? 'y' : 'n'}">${g.attending ? 'Attending' : 'Declined'}</span></td><td>${g.guests}</td><td>${seatTxt(g, w)}</td><td class="m">${esc(g.message)}</td><td>${g.at ? new Date(g.at).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }) : ''}</td><td style="white-space:nowrap"><button class="btn ghost sm" data-act="edit" data-id="${g.id}">Edit</button> <button class="btn danger sm" data-act="del" data-id="${g.id}">Delete</button></td></tr>`).join('')}</tbody></table>${rows.length ? '' : '<div class="empty">No replies yet.</div>'}</div>`
   $('#q').oninput = e => { S.q = e.target.value; const p = e.target.selectionStart; viewGuests(); const q = $('#q'); q.focus(); q.setSelectionRange(p, p) }
   $('#fl').onchange = e => { S.f = e.target.value; viewGuests() }
+  $('#tf').onchange = e => { S.tf = e.target.value; viewGuests() }
 }
 function openDlg(id) {
   const g = id ? guest(id) : { name: '', attending: true, guests: 1, type: 'guest', message: '' }, f = $('#gf'); S.edit = id || null
@@ -130,6 +143,97 @@ function csv() {
   const w = where(), q = v => '"' + String(v ?? '').replace(/"/g, '""') + '"'
   const out = [['Name', 'Type', 'Reply', 'Party', 'Companions', 'Seating', 'Message', 'Received'], ...S.guests.map(g => [g.name, TYPES[g.type] || 'Guest', g.attending ? 'Attending' : 'Declined', g.guests, (g.comps || []).map(c => c.name + ' (' + (c.seating === 'reserved' ? 'reserved' : 'free') + ')').join('; '), g.attending ? Object.entries(w[g.id] || {}).map(([t, c]) => t + ' x' + c).join('; ') : '', g.message, g.at || ''])].map(r => r.map(q).join(',')).join('\n')
   const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob(['\ufeff' + out], { type: 'text/csv' })); a.download = 'guest-list.csv'; a.click()
+}
+
+// ---------- sponsors & parents ----------
+function sponsorDlg() {
+  if (document.querySelector('dialog.sp')) return
+  const { rows, people } = review(S.ent, S.guests, S.plan.sponsors)
+  const label = p => { const g = guest(p.id); return p.name + (p.k ? ' – companion of ' + g.name : '') + (g.attending ? '' : ' (declined)') }
+  const opts = sel => '<option value="">Not linked to a reply</option>' + [...people].sort((a, b) => a.name.localeCompare(b.name)).map(p => `<option value="${personRef(p)}"${sel && personRef(sel) === personRef(p) ? ' selected' : ''}>${esc(label(p))}</option>`).join('')
+  const line = r => {
+    const on = r.linked || !!r.person
+    const note = r.replacement ? '' : r.auto ? 'Added automatically' : r.linked ? 'Confirmed' : r.sure === 2 ? 'Same name found in replies' : r.sure === 1 ? 'Similar name – please check' : ''
+    return `<li data-k="${r.key}"${r.sure === 1 ? ' class="warn"' : ''}><label><input type="checkbox" data-sp="on"${on ? ' checked' : ''}${r.auto ? ' disabled' : ''}><span>${esc(r.name)}${r.group ? ` <small>${esc(r.group)}</small>` : ''}</span></label>` +
+      (r.auto ? '' : `<select data-sp="who" aria-label="Reply for ${esc(r.name)}"${on ? '' : ' hidden'}>${opts(r.person)}</select>`) +
+      `<em>${note}</em>` +
+      (r.replacement ? `<label class="rep"><input type="checkbox" data-sp="rep" checked><span>Has now replied themselves (${guest(r.replacement.id).attending ? 'attending, party of ' + guest(r.replacement.id).guests : 'declined'}). Replace the automatic entry with their reply.</span></label>` : '') + '</li>'
+  }
+  const d = document.createElement('dialog'); d.className = 'sp'
+  d.innerHTML = `<h3>Sponsors &amp; parents</h3><p>Tick each name that has <b>already RSVP’d</b>. Everyone left unticked is added as attending (party of 1).</p>` +
+    `<div class="sp-list">${Object.entries(PARTS).map(([part, title]) => { const l = rows.filter(r => r.part === part); return l.length ? `<h4>${title}</h4><ul>${l.map(line).join('')}</ul>` : '' }).join('')}</div>` +
+    `<p class="sp-sum" aria-live="polite"></p><div class="row"><button type="button" class="btn ghost" data-sp="cancel">Not now</button><button type="button" class="btn" data-sp="ok">Confirm</button></div>`
+  const sum = () => {
+    const boxes = [...d.querySelectorAll('[data-sp=on]')], add = boxes.filter(b => !b.checked).length
+    d.querySelector('.sp-sum').textContent = `${boxes.length - add} already RSVP’d · ${add} will be added`
+  }
+  d.addEventListener('change', e => {
+    const li = e.target.closest('li'); if (!li) return
+    if (e.target.dataset.sp === 'on') { const s = li.querySelector('select'); if (s) s.hidden = !e.target.checked }
+    sum()
+  })
+  d.addEventListener('click', async e => {
+    const act = e.target.dataset?.sp
+    if (act === 'cancel') return d.close()
+    if (act !== 'ok') return
+    const choices = rows.map(r => {
+      const li = d.querySelector(`li[data-k="${r.key}"]`)
+      return { r, on: li.querySelector('[data-sp=on]').checked, ref: li.querySelector('[data-sp=who]')?.value || '', rep: !!li.querySelector('[data-sp=rep]')?.checked }
+    })
+    e.target.disabled = true
+    try { const n = await applySponsors(choices); d.close(); render(); toast(n ? `${n} added to the RSVPs` : 'Sponsor list confirmed') }
+    catch (er) { d.close(); render(); toast(er.code === '23514' ? 'Run supabase/migration-parents.sql in Supabase, then open Sponsors & parents again' : 'Could not finish: ' + er.message) }
+  })
+  d.addEventListener('close', () => d.remove())
+  document.body.append(d); sum(); d.showModal()
+}
+
+async function applySponsors(choices) {
+  // re-read first, so another tab or device that already did this doesn't cause duplicates
+  const [fresh, stored] = await Promise.all([db.guests(), db.plan()])
+  S.guests = fresh
+  const links = S.plan.sponsors = { ...S.plan.sponsors, ...stored?.sponsors }
+  const moved = [], add = []
+  for (const { r, on, ref, rep } of choices) {
+    const l = links[r.key], has = l && (l.id == null || guest(l.id))
+    if (r.auto) {
+      if (!rep || !has || l.id !== r.person.id || !guest(r.replacement.id)) continue
+      moved.push([l.id + ':0', r.replacement.id + ':0', guest(r.replacement.id).attending])
+      links[r.key] = { id: r.replacement.id, name: r.replacement.name }
+      await setType(r.replacement.id, r.type)
+      await delGuest(l.id)
+    } else if (on) {
+      const [id, k] = ref ? key2(ref) : []
+      const G = id && guest(id)
+      links[r.key] = G ? { id, name: k ? cname(G, k) : G.name } : { id: null, name: r.name }
+      if (G) await setType(id, r.type)
+    } else add.push(r)
+  }
+  for (const [from, to, coming] of moved) moveSeat(S.plan, from, to, coming)
+  let n = 0
+  try {
+    // sponsors and parents go in separately: parents need migration-parents.sql
+    for (const batch of [add.filter(r => r.type !== 'parent'), add.filter(r => r.type === 'parent')]) {
+      const made = await addMany(batch.map(r => ({ name: r.name, attending: true, guests: 1, type: r.type, comps: [], message: '' })))
+      batch.forEach((r, i) => { const g = made.find(m => nameKey(m.name) === r.key) || made[i]; links[r.key] = { id: g.id, name: g.name, auto: true } })
+      n += made.length
+    }
+  } finally {
+    // save the ticks (and any moved seats) without publishing unsaved layout edits
+    const base = stored?.tables ? stored : JSON.parse(JSON.stringify(S.plan))
+    base.sponsors = links; base.seats ??= {}; base.names ??= {}
+    for (const [from, to, coming] of moved) moveSeat(base, from, to, coming)
+    await db.savePlan(base)
+    if (clean()) dirty()
+  }
+  return n
+}
+// a sponsor who replied as an ordinary guest is re-labelled so the type filter finds them
+async function setType(id, type) { const g = guest(id); if (g.type === 'guest') await saveGuest({ ...g, type }) }
+function moveSeat(p, from, to, coming) {
+  const all = Object.values(p.seats || {}), taken = all.some(a => a.includes(to))
+  all.forEach(a => a.forEach((v, i) => { if (v === from) a[i] = coming && !taken ? to : null }))
+  if (p.names?.[from]) { if (coming) p.names[to] ??= p.names[from]; delete p.names[from] }
 }
 
 // ---------- entourage ----------
@@ -144,18 +248,20 @@ function viewEnt() {
     `<div class="bar" style="margin-top:1rem"><button class="btn" data-act="gadd">+ Add group</button></div>${S.ent.length ? '' : '<div class="empty">No groups yet. The Entourage section is hidden on the invitation until you add one.</div>'}</div>`
 }
 async function saveEnt() {
-  try { S.ent = await saveEntourage(sb, S.ent); S.edirty = false; S.esaved = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }); viewEnt(); status(); toast('Entourage saved') }
+  try { S.ent = await saveEntourage(sb, S.ent); S.edirty = false; S.esaved = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }); viewEnt(); status(); toast('Entourage saved'); if (review(S.ent, S.guests, S.plan.sponsors).pending) sponsorDlg() }
   catch (e) { toast('Save failed: ' + (e.message || e) + (cloud ? ' (has supabase/migration-entourage.sql been run?)' : '')) }
 }
 
 // ---------- seating plan ----------
+const ofType = (g, t) => t === 'all' || g?.type === t
 const KINDS = { stage: ['Stage', 440, 90], dance: ['Dance floor', 360, 260], door: ['Entrance', 200, 50], buffet: ['Buffet', 300, 60], bar: ['Bar', 200, 60], cake: ['Cake', 90, 90], photo: ['Photo booth', 140, 100], label: ['Label', 160, 40] }
 const fit = () => Math.min(1, (($('#stage')?.clientWidth || 1200) - 26) / S.plan.w), sc = () => S.zoom || fit()
 function viewPlan() {
-  $('#main').innerHTML = `<div class="pl"><aside class="gl"><h4>Guests to seat</h4><input id="gq" placeholder="Search" value="${esc(S.gq)}"><label style="font-size:.9rem;display:block;margin-bottom:.6rem"><input type="checkbox" id="un" ${S.un ? 'checked' : ''} style="width:auto;display:inline;margin-right:.3rem">Unseated only</label><div id="glist"></div></aside>
-<section class="ctr"><div class="tb"><button class="btn sm" data-act="addt" data-v="round">+ Round table</button><button class="btn sm" data-act="addt" data-v="rect">+ Long table</button><select id="adde"><option value="">+ Add element…</option>${Object.entries(KINDS).map(([k, v]) => `<option value="${k}">${v[0]}</option>`).join('')}</select><button class="btn ghost sm" data-act="auto">Auto-seat</button><button class="btn ghost sm" data-act="clr">Clear seats</button><button class="btn ghost sm" data-act="zo">−</button><button class="btn ghost sm" data-act="zf">Fit</button><button class="btn ghost sm" data-act="zi">+</button><button class="btn ghost sm" data-act="print">Print</button><span id="hint" hidden></span></div>
+  $('#main').innerHTML = `<div class="pl"><aside class="gl"><h4>Guests to seat</h4><select id="gt-f" aria-label="Filter by guest type"></select><input id="gq" placeholder="Search" value="${esc(S.gq)}"><label style="font-size:.9rem;display:block;margin-bottom:.6rem"><input type="checkbox" id="un" ${S.un ? 'checked' : ''} style="width:auto;display:inline;margin-right:.3rem">Unseated only</label><div id="glist"></div></aside>
+<section class="ctr"><div class="tb"><button class="btn sm" data-act="addt" data-v="round">+ Round table</button><button class="btn sm" data-act="addt" data-v="rect">+ Long table</button><select id="adde"><option value="">+ Add element…</option>${Object.entries(KINDS).map(([k, v]) => `<option value="${k}">${v[0]}</option>`).join('')}</select><button class="btn ghost sm" data-act="sponsors">Sponsors &amp; parents</button><button class="btn ghost sm" data-act="auto">Auto-seat</button><button class="btn ghost sm" data-act="clr">Clear seats</button><button class="btn ghost sm" data-act="zo">−</button><button class="btn ghost sm" data-act="zf">Fit</button><button class="btn ghost sm" data-act="zi">+</button><button class="btn ghost sm" data-act="print">Print</button><span id="hint" hidden></span></div>
 <div id="stage"><div id="fw"><div id="floor"></div></div></div></section><aside class="insp" id="insp"></aside></div><div id="plist"></div>`
   $('#gq').oninput = e => { S.gq = e.target.value; glist() }
+  $('#gt-f').onchange = e => { S.gt = e.target.value; S.pick = null; refresh() }
   $('#un').onchange = e => { S.un = e.target.checked; glist() }
   $('#adde').onchange = e => { addItem(e.target.value); e.target.value = '' }
   const fl = $('#floor')
@@ -172,12 +278,14 @@ const memName = (g, k) => k ? cname(g, k) || g.name + ' +' + k : g.name
 function members(g) {
   return Array.from({ length: g.guests }, (_, k) => {
     const key = g.id + ':' + k, at = seatedAt(key), c = k ? g.comps?.[k - 1] : null
-    return `<div class="mem${S.pick === key ? ' pick' : ''}${at ? ' done' : ''}" draggable="true" data-act="pick" data-id="${key}" style="--c:hsl(${hue(g.id)} 55% 62%)"><i class="dot"></i><span>${esc(S.plan.names[key] || memName(g, k))}</span>${c ? `<small>${c.seating === 'reserved' ? 'reserved' : 'free'}</small>` : '<small>host</small>'}<b>${at ? esc(at) : 'drag to seat'}</b></div>`
+    return `<div class="mem${S.pick === key ? ' pick' : ''}${at ? ' done' : ''}" draggable="true" data-act="pick" data-id="${key}" data-full="${esc(S.plan.names[key] || memName(g, k))}" style="--c:hsl(${hue(g.id)} 55% 62%)"><i class="dot"></i><span>${esc(S.plan.names[key] || memName(g, k))}</span>${c ? `<small>${c.seating === 'reserved' ? 'reserved' : 'free'}</small>` : '<small>host</small>'}<b>${at ? esc(at) : 'drag to seat'}</b></div>`
   }).join('')
 }
 function glist() {
-  const q = S.gq.toLowerCase(), l = S.guests.filter(g => g.attending && (!q || g.name.toLowerCase().includes(q) || (g.comps || []).some(c => (c.name || '').toLowerCase().includes(q)))).map(g => ({ g, m: missing(g.id).length })).filter(x => !S.un || x.m).sort((a, b) => (!a.m) - (!b.m) || a.g.name.localeCompare(b.g.name))
-  $('#glist').innerHTML = l.map(({ g, m }) => `<div class="gw"><div class="chip${S.pick === g.id ? ' pick' : ''}${m ? '' : ' done'}" draggable="true" data-act="pick" data-id="${g.id}" style="--c:hsl(${hue(g.id)} 55% 62%)">${g.guests > 1 ? `<button class="tg" data-act="exp" data-id="${g.id}" title="Show / seat individually">${isExp(g) ? '▾' : '▸'}</button>` : ''}<i class="dot"></i><span>${esc(g.name)}</span><em>×${g.guests}</em><b>${m ? m + ' to seat' : '✓'}</b></div>${isExp(g) ? `<div class="mems">${members(g)}</div>` : ''}</div>`).join('') || '<div class="tip">Nobody to show.</div>'
+  const n = t => S.guests.filter(g => g.attending && (t === 'all' || g.type === t)).reduce((a, g) => a + missing(g.id).length, 0)
+  $('#gt-f').innerHTML = [['all', 'All guest types'], ...Object.entries(TYPES)].map(([v, t]) => `<option value="${v}"${S.gt === v ? ' selected' : ''}>${t} (${n(v)} to seat)</option>`).join('')
+  const q = S.gq.toLowerCase(), l = S.guests.filter(g => g.attending && ofType(g, S.gt) && (!q || g.name.toLowerCase().includes(q) || (g.comps || []).some(c => (c.name || '').toLowerCase().includes(q)))).map(g => ({ g, m: missing(g.id).length })).filter(x => !S.un || x.m).sort((a, b) => (!a.m) - (!b.m) || a.g.name.localeCompare(b.g.name))
+  $('#glist').innerHTML = l.map(({ g, m }) => `<div class="gw"><div class="chip${S.pick === g.id ? ' pick' : ''}${m ? '' : ' done'}" draggable="true" data-act="pick" data-id="${g.id}" data-full="${esc(g.name)}" style="--c:hsl(${hue(g.id)} 55% 62%)">${g.guests > 1 ? `<button class="tg" data-act="exp" data-id="${g.id}" title="Show / seat individually">${isExp(g) ? '▾' : '▸'}</button>` : ''}<i class="dot"></i><span>${esc(g.name)}</span><em>×${g.guests}</em><b>${m ? m + ' to seat' : '✓'}</b></div>${isExp(g) ? `<div class="mems">${members(g)}</div>` : ''}</div>`).join('') || '<div class="tip">Nobody to show.</div>'
   const h = $('#hint'); if (h) { h.hidden = !S.pick || !pgood(S.pick); if (!h.hidden) h.innerHTML = `Seating ${esc(pname(S.pick))} – click a table or a seat <button class="btn sm" data-act="pick" data-id="${S.pick}">Cancel</button>` }
 }
 function floor() {
@@ -186,7 +294,7 @@ function floor() {
   fl.innerHTML = p.items.map(i => `<div class="itm k-${i.kind}" data-id="${i.id}" style="left:${i.x}px;top:${i.y}px;width:${i.w}px;height:${i.h}px;${S.sel === i.id ? 'outline:3px solid #B98A3E;' : ''}">${esc(i.label)}</div>`).join('') +
     p.tables.map(t => {
       const g = geo(t), a = seatsOf(t.id), n = a.filter(Boolean).length
-      return `<div class="tbl${S.sel === t.id ? ' sel' : ''}" data-id="${t.id}" style="left:${t.x}px;top:${t.y}px;width:${g.w}px;height:${g.h}px"><div class="body ${t.shape}" style="left:${g.b.x}px;top:${g.b.y}px;width:${g.b.w}px;height:${g.b.h}px"><b>${esc(t.name)}</b><small>${n}/${t.seats}</small></div>${g.p.map(([x, y], i) => { const k = a[i]; return `<i class="seat${k ? ' on' : ''}" data-i="${i}" data-t="${t.id}" style="left:${x}px;top:${y}px${k ? ';--c:hsl(' + hue(key2(k)[0]) + ' 55% 62%)' : ''}" title="${esc(k ? who(k) : 'Seat ' + (i + 1))}">${k ? esc(lab(k)) : ''}</i>` }).join('')}</div>`
+      return `<div class="tbl${S.sel === t.id ? ' sel' : ''}" data-id="${t.id}" style="left:${t.x}px;top:${t.y}px;width:${g.w}px;height:${g.h}px"><div class="body ${t.shape}" style="left:${g.b.x}px;top:${g.b.y}px;width:${g.b.w}px;height:${g.b.h}px"><b>${esc(t.name)}</b><small>${n}/${t.seats}</small></div>${g.p.map(([x, y], i) => { const k = a[i]; return `<i class="seat${k ? ' on' : ''}${k && !ofType(guest(key2(k)[0]), S.gt) ? ' dim' : ''}" data-i="${i}" data-t="${t.id}" style="left:${x}px;top:${y}px${k ? ';--c:hsl(' + hue(key2(k)[0]) + ' 55% 62%)' : ''}" data-full="${esc(k ? who(k) : 'Seat ' + (i + 1))}">${k ? esc(lab(k)) : ''}</i>` }).join('')}</div>`
     }).join('')
 }
 function insp() {
@@ -217,13 +325,13 @@ function seatParty(gid, tid, at, quiet, only) {
 // a pick is either a party id ("gid") or one person ("gid:k")
 function seatPick(p, tid, at) { if (p.includes(':')) { const [g, k] = key2(p); return seatParty(g, tid, at, 0, [k]) } return seatParty(p, tid, at) }
 function autoSeat() {
-  S.guests.filter(g => g.attending).sort((a, b) => b.guests - a.guests).forEach(g => {
+  S.guests.filter(g => g.attending && ofType(g, S.gt)).sort((a, b) => b.guests - a.guests).forEach(g => {
     for (let need = missing(g.id).length; need > 0;) {
       const fr = t => seatsOf(t.id).filter(v => !v).length, ts = [...S.plan.tables].filter(t => fr(t)).sort((a, b) => fr(a) - fr(b)), t = ts.find(t => fr(t) >= need) || ts[ts.length - 1]
       if (!t) break; const n = seatParty(g.id, t.id, undefined, 1); if (!n) break; need -= n
     }
   })
-  S.pick = null; refresh(); toast('Guests seated – adjust anything you like')
+  S.pick = null; refresh(); toast((S.gt === 'all' ? 'Guests' : TYPES[S.gt] + ' parties') + ' seated – adjust anything you like')
 }
 function addTable(shape) {
   const n = Math.max(0, ...S.plan.tables.map(t => +(/\d+$/.exec(t.name) || [0])[0])) + 1, k = S.plan.tables.length
@@ -264,7 +372,7 @@ const acts = {
   tab: b => { S.tab = b.dataset.v; render() },
   save: async () => { if (S.tab === 'ent') return saveEnt(); try { await db.savePlan(S.plan); S.dirty = false; S.saved = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }); status(); toast('Layout saved') } catch (e) { toast('Save failed: ' + e.message) } },
   out: async () => { await sb?.auth.signOut(); location.reload() },
-  new: () => openDlg(), edit: b => openDlg(b.dataset.id), dclose: () => $('#dlg').close(), csv,
+  sponsors: () => sponsorDlg(), new: () => openDlg(), edit: b => openDlg(b.dataset.id), dclose: () => $('#dlg').close(), csv,
   del: async b => { const g = guest(b.dataset.id); if (!await ask('Delete the reply from ' + g.name + '? This can’t be undone.', { title: 'Delete reply', ok: 'Delete', danger: true })) return; try { await delGuest(g.id); if (clean()) dirty(); render() } catch (e) { toast(e.message) } },
   pick: b => { S.pick = S.pick === b.dataset.id ? null : b.dataset.id; glist() },
   exp: b => { const g = guest(b.dataset.id); S.exp[g.id] = !isExp(g); glist() },
@@ -306,6 +414,27 @@ addEventListener('keydown', e => {
 })
 addEventListener('resize', () => S.tab === 'plan' && $('#floor') && floor())
 addEventListener('beforeunload', e => { if (S.dirty || S.edirty) { e.preventDefault(); e.returnValue = '' } })
+
+// ---------- full-name tooltip (hover with a mouse, tap on a touch screen) ----------
+const tip = document.createElement('div'); tip.id = 'nametip'; tip.setAttribute('role', 'tooltip'); tip.hidden = true
+const NAMED = '[data-full], .occ input, .sp-list select'
+const hideTip = () => { clearTimeout(hideTip.t); tip.hidden = true }
+function showTip(el, stay) {
+  const text = el.dataset.full ?? (el.selectedOptions ? el.selectedOptions[0]?.text : el.value)
+  if (!text) return hideTip()
+  clearTimeout(hideTip.t)
+  const r = el.getBoundingClientRect()   // measured first: a tap may re-draw the list right after
+  ;(el.closest('dialog') || document.body).append(tip)   // open dialogs sit above the page
+  tip.textContent = text; tip.hidden = false
+  const w = tip.offsetWidth, h = tip.offsetHeight
+  tip.style.left = Math.max(6, Math.min(r.left + r.width / 2 - w / 2, document.documentElement.clientWidth - w - 6)) + 'px'
+  tip.style.top = (r.top - h - 6 < 6 ? r.bottom + 6 : r.top - h - 6) + 'px'
+  if (!stay) hideTip.t = setTimeout(hideTip, 3000)
+}
+document.addEventListener('pointerover', e => { if (e.pointerType !== 'mouse' || e.buttons) return; const el = e.target.closest?.(NAMED); el ? showTip(el, true) : hideTip() })
+// pointerup (not pointerdown), so scrolling the list with a finger doesn't pop names up
+document.addEventListener('pointerup', e => { if (e.pointerType === 'mouse') return; const el = e.target.closest?.(NAMED); el ? showTip(el) : hideTip() }, true)
+for (const ev of ['dragstart', 'scroll', 'close']) document.addEventListener(ev, hideTip, true)
 
 // ---------- boot ----------
 ;(async () => {
