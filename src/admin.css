@@ -48,6 +48,9 @@ dialog.sp{width:min(760px,96vw)}dialog.sp[open]{display:flex;flex-direction:colu
 .lists h3{font:500 .95rem var(--disp);letter-spacing:.18em;text-transform:uppercase;color:var(--gold2);margin:1.4rem 0 .4rem;border-bottom:1px solid var(--gold)}
 .lists h4{margin:.9rem 0 .2rem;font-size:1.1rem}.lists table{table-layout:fixed}.lists th{position:static}.lists th:first-child{width:3.2rem}.lists th:nth-child(2){width:38%}.lists td{overflow-wrap:anywhere}
 .count{opacity:.75}.ph{display:none}
+.rh5{display:flex;align-items:center;gap:.45rem;font:500 .7rem var(--disp);letter-spacing:.16em;text-transform:uppercase;color:var(--gold2);margin:.8rem 0 .35rem}
+.rh5 i{width:12px;height:12px;border-radius:50%;background:var(--c);border:1px solid var(--champ);flex:none}
+.pdot{-webkit-print-color-adjust:exact;print-color-adjust:exact}
 .sp-sum{margin:.8rem 0 0!important;color:var(--gold2)}dialog.sp .row{justify-content:flex-end;margin-bottom:0}
 @media(max-width:600px){.sp-list li{grid-template-columns:1fr}}
 .chip{display:flex;align-items:center;gap:.5rem;padding:.45rem .6rem;margin-bottom:.4rem;background:#08174d;border:1px solid rgba(226,190,120,.35);cursor:pointer;user-select:none}

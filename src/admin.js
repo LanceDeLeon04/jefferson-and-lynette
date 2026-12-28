@@ -1,6 +1,6 @@
 import { SUPABASE_URL as SU, SUPABASE_KEY as SK } from './config.js'
 import { PARTS, loadEntourage, saveEntourage } from './entourage-data.js'
-import { review, personRef, nameKey, couples } from './sponsors.js'
+import { review, personRef, nameKey, couples, roles, roleColor } from './sponsors.js'
 import { buildLists } from './lists.js'
 const cloud = !!(SU && SK), logo = new URL('./assets/logo.webp', import.meta.url).href
 const $ = (s, r = document) => r.querySelector(s)
@@ -9,7 +9,7 @@ const uid = () => Math.random().toString(36).slice(2, 9)
 const LS = (k, v) => v === undefined ? JSON.parse(localStorage.getItem(k) || 'null') : localStorage.setItem(k, JSON.stringify(v))
 const app = $('#app')
 let sb
-const S = { tab: 'guests', guests: [], plan: null, dirty: false, saved: '', sel: null, pick: null, q: '', f: 'all', gq: '', gt: 'all', tf: 'all', un: true, exp: {}, zoom: 0, edit: null, ent: [], edirty: false, esaved: '', pairs: new Map(), ls: { role: 'all', status: true, table: true, declined: false } }
+const S = { tab: 'guests', guests: [], plan: null, dirty: false, saved: '', sel: null, pick: null, q: '', f: 'all', gq: '', gt: 'all', tf: 'all', un: true, exp: {}, zoom: 0, edit: null, ent: [], edirty: false, esaved: '', pairs: new Map(), roles: new Map(), ls: { role: 'all', status: true, table: true, declined: false } }
 
 // ---------- data ----------
 const TYPES = { parent: 'Parent', principal: 'Principal Sponsor', secondary: 'Secondary Sponsor', guest: 'Guest' }
@@ -61,10 +61,16 @@ const cname = (G, n) => (G?.comps?.[n - 1]?.name || '').trim()
 const who = k => { const [g, n] = key2(k), G = guest(g); return S.plan.names[k] || (G ? (n ? cname(G, n) || G.name + ' +' + n : G.name) : '') }
 const ini = s => s.split(/\s+/).filter(Boolean).slice(0, 2).map(w => w[0]).join('').toUpperCase()
 const lab = k => { const [g, n] = key2(k), nm = S.plan.names[k] || cname(guest(g), n); return nm ? ini(nm) : n ? '+' + n : ini(guest(g)?.name || '') }
-// principal sponsor couples share one colour and stay in entourage order
-const findPairs = () => S.pairs = couples(S.ent, review(S.ent, S.guests, S.plan.sponsors).rows)
-const hue = id => { const p = S.pairs.get(id); return p ? (p.i * 137 + 210) % 360 : (S.guests.findIndex(g => g.id === id) * 67 + 20) % 360 }
-const seq = id => { const p = S.pairs.get(id); return p ? p.i * 10 + p.pos : 1e6 }
+// principal couples share a colour; secondary sponsors are coloured and ordered by role
+const findPairs = () => { const { rows } = review(S.ent, S.guests, S.plan.sponsors); S.pairs = couples(S.ent, rows); S.roles = roles(S.ent, rows) }
+const roleOf = id => S.roles.get(id + ':0') || [...S.roles].find(([k]) => key2(k)[0] === id)?.[1]
+const color = k => {
+  const [id, n] = k.includes(':') ? key2(k) : [k, null], r = n == null ? (S.pairs.has(id) ? null : roleOf(id)) : S.roles.get(k)
+  if (r) return roleColor(r.i)
+  const p = S.pairs.get(id); return `hsl(${p ? (p.i * 137 + 210) % 360 : (S.guests.findIndex(g => g.id === id) * 67 + 20) % 360} 55% 62%)`
+}
+const seq = id => { const p = S.pairs.get(id), r = roleOf(id); return p ? p.i * 10 + p.pos : r ? 1e4 + r.i * 100 + r.pos : 1e6 }
+const unitOf = id => S.pairs.has(id) ? 'c' + S.pairs.get(id).i : roleOf(id) ? 'r' + roleOf(id).i : id   // seated and listed together
 const seated = () => { const s = new Set(); Object.values(S.plan.seats).forEach(a => a.forEach(v => v && s.add(v))); return s }
 const missing = id => { const g = guest(id), s = seated(), r = []; for (let k = 0; k < g.guests; k++) s.has(id + ':' + k) || r.push(k); return r }
 const clean = () => { let c = 0; Object.values(S.plan.seats).forEach(a => a.forEach((v, i) => { if (v) { const [g, k] = key2(v), G = guest(g); if (!G || !G.attending || k >= G.guests) { a[i] = null; c = 1 } } })); return c }
@@ -131,11 +137,11 @@ const compTxt = g => (g.comps || []).length ? '<div class="cm">' + g.comps.map(c
 function viewGuests() {
   findPairs()
   const att = S.guests.filter(g => g.attending), head = att.reduce((a, g) => a + g.guests, 0), w = where(), sd = [...seated()].length
-  const rows = S.guests.filter(g => { const q = S.q.toLowerCase(); return (!q || (g.name + ' ' + g.message).toLowerCase().includes(q)) && ofType(g, S.tf) && (S.f === 'all' || (S.f === 'yes' && g.attending) || (S.f === 'no' && !g.attending) || (S.f === 'un' && g.attending && missing(g.id).length)) }).sort((a, b) => (S.tf === 'principal' ? seq(a.id) - seq(b.id) : 0) || (b.at || '').localeCompare(a.at || ''))
+  const rows = S.guests.filter(g => { const q = S.q.toLowerCase(); return (!q || (g.name + ' ' + g.message).toLowerCase().includes(q)) && ofType(g, S.tf) && (S.f === 'all' || (S.f === 'yes' && g.attending) || (S.f === 'no' && !g.attending) || (S.f === 'un' && g.attending && missing(g.id).length)) }).sort((a, b) => (S.tf === 'principal' || S.tf === 'secondary' ? seq(a.id) - seq(b.id) : 0) || (b.at || '').localeCompare(a.at || ''))
   const todo = review(S.ent, S.guests, S.plan.sponsors).pending, auto = new Set(Object.values(S.plan.sponsors || {}).filter(l => l.auto).map(l => l.id))
   $('#main').innerHTML = `<div class="stats">${[['Replies', S.guests.length], ['Attending parties', att.length], ['Guests attending', head], ['Declined', S.guests.length - att.length], ['Seated', sd + ' / ' + head]].map(([a, b]) => `<div><b>${b}</b><span>${a}</span></div>`).join('')}</div>
 <div class="bar"><input id="q" placeholder="Search name or message" value="${esc(S.q)}"><select id="fl">${[['all', 'All replies'], ['yes', 'Attending'], ['no', 'Declined'], ['un', 'Needs seats']].map(([v, t]) => `<option value="${v}"${S.f === v ? ' selected' : ''}>${t}</option>`).join('')}</select><select id="tf" aria-label="Filter by guest type">${[['all', 'All guest types'], ...Object.entries(TYPES)].map(([v, t]) => `<option value="${v}"${S.tf === v ? ' selected' : ''}>${t}</option>`).join('')}</select><button class="btn" data-act="new">+ Add guest</button><button class="btn" data-act="sponsors">Sponsors &amp; parents${todo ? ` (${todo} to review)` : ''}</button><button class="btn ghost" data-act="csv">Export CSV</button></div>
-<div class="tw"><table><thead><tr><th>Name</th><th>Type</th><th>Reply</th><th>Party</th><th>Seating</th><th>Message</th><th>Received</th><th></th></tr></thead><tbody>${rows.map(g => `<tr><td>${S.pairs.has(g.id) ? `<i class="pdot" style="--c:hsl(${hue(g.id)} 55% 62%)" title="Couple"></i>` : ''}${esc(g.name)}${auto.has(g.id) ? ' <small class="auto" title="Added from the entourage list">auto</small>' : ''}${compTxt(g)}</td><td>${TYPES[g.type] || 'Guest'}</td><td><span class="tag ${g.attending ? 'y' : 'n'}">${g.attending ? 'Attending' : 'Declined'}</span></td><td>${g.guests}</td><td>${seatTxt(g, w)}</td><td class="m">${esc(g.message)}</td><td>${g.at ? new Date(g.at).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }) : ''}</td><td style="white-space:nowrap"><button class="btn ghost sm" data-act="edit" data-id="${g.id}">Edit</button> <button class="btn danger sm" data-act="del" data-id="${g.id}">Delete</button></td></tr>`).join('')}</tbody></table>${rows.length ? '' : '<div class="empty">No replies yet.</div>'}</div>`
+<div class="tw"><table><thead><tr><th>Name</th><th>Type</th><th>Reply</th><th>Party</th><th>Seating</th><th>Message</th><th>Received</th><th></th></tr></thead><tbody>${rows.map(g => `<tr><td>${S.pairs.has(g.id) || roleOf(g.id) ? `<i class="pdot" style="--c:${color(g.id)}" title="${S.pairs.has(g.id) ? 'Couple' : esc(roleOf(g.id).title)}"></i>` : ''}${esc(g.name)}${auto.has(g.id) ? ' <small class="auto" title="Added from the entourage list">auto</small>' : ''}${compTxt(g)}</td><td>${TYPES[g.type] || 'Guest'}</td><td><span class="tag ${g.attending ? 'y' : 'n'}">${g.attending ? 'Attending' : 'Declined'}</span></td><td>${g.guests}</td><td>${seatTxt(g, w)}</td><td class="m">${esc(g.message)}</td><td>${g.at ? new Date(g.at).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }) : ''}</td><td style="white-space:nowrap"><button class="btn ghost sm" data-act="edit" data-id="${g.id}">Edit</button> <button class="btn danger sm" data-act="del" data-id="${g.id}">Delete</button></td></tr>`).join('')}</tbody></table>${rows.length ? '' : '<div class="empty">No replies yet.</div>'}</div>`
   $('#q').oninput = e => { S.q = e.target.value; const p = e.target.selectionStart; viewGuests(); const q = $('#q'); q.focus(); q.setSelectionRange(p, p) }
   $('#fl').onchange = e => { S.f = e.target.value; viewGuests() }
   $('#tf').onchange = e => { S.tf = e.target.value; viewGuests() }
@@ -170,7 +176,7 @@ function viewLists() {
   const show = chosen(all), c = cols(), total = show.reduce((a, s) => a + s.groups.reduce((b, g) => b + g.people.length, 0), 0)
   $('#main').innerHTML = `<div class="lists"><div class="bar"><select id="lr" aria-label="Which list">${pick}</select>${[['status', 'RSVP'], ['table', 'Table'], ['declined', 'Include declined']].map(([k, t]) => `<label class="opt"><input type="checkbox" data-ls="${k}"${S.ls[k] ? ' checked' : ''}> ${t}</label>`).join('')}<button class="btn" data-act="lprint">Print / Save as PDF</button><button class="btn ghost" data-act="lcsv">Download CSV</button></div>
 <div class="ph"><h2>Jefferson &amp; Lynette</h2></div><p class="count">${total} ${total === 1 ? 'person' : 'people'}</p>` +
-    show.map(s => `<section><h3>${esc(s.title)}</h3>${s.groups.map(g => `${g.title !== s.title ? `<h4>${esc(g.title)} (${g.people.length})</h4>` : ''}<table><thead><tr><th>#</th>${c.map(([t]) => `<th>${t}</th>`).join('')}</tr></thead><tbody>${g.people.map((p, i) => `<tr><td>${i + 1}</td>${c.map(([, k]) => `<td>${esc(p[k] || '—')}</td>`).join('')}</tr>`).join('')}</tbody></table>`).join('')}</section>`).join('') +
+    show.map(s => `<section><h3>${esc(s.title)}</h3>${s.groups.map(g => `${g.title !== s.title ? `<h4>${s.key === 'secondary' ? `<i class="pdot" style="--c:${roleColor([...new Set(all.find(a => a.key === 'secondary').groups.map(x => x.title))].indexOf(g.title))}"></i>` : ''}${esc(g.title)} (${g.people.length})</h4>` : ''}<table><thead><tr><th>#</th>${c.map(([t]) => `<th>${t}</th>`).join('')}</tr></thead><tbody>${g.people.map((p, i) => `<tr><td>${i + 1}</td>${c.map(([, k]) => `<td>${esc(p[k] || '—')}</td>`).join('')}</tr>`).join('')}</tbody></table>`).join('')}</section>`).join('') +
     (total ? '' : '<div class="empty">Nobody to list.</div>') + '</div>'
   $('#lr').onchange = e => { S.ls.role = e.target.value; viewLists() }
   document.querySelectorAll('[data-ls]').forEach(b => b.onchange = e => { S.ls[b.dataset.ls] = e.target.checked; viewLists() })
@@ -321,17 +327,19 @@ const memName = (g, k) => k ? cname(g, k) || g.name + ' +' + k : g.name
 function members(g) {
   return Array.from({ length: g.guests }, (_, k) => {
     const key = g.id + ':' + k, at = seatedAt(key), c = k ? g.comps?.[k - 1] : null
-    return `<div class="mem${S.pick === key ? ' pick' : ''}${at ? ' done' : ''}" draggable="true" data-act="pick" data-id="${key}" data-full="${esc(S.plan.names[key] || memName(g, k))}" style="--c:hsl(${hue(g.id)} 55% 62%)"><i class="dot"></i><span>${esc(S.plan.names[key] || memName(g, k))}</span>${c ? `<small>${c.seating === 'reserved' ? 'reserved' : 'free'}</small>` : '<small>host</small>'}<b>${at ? esc(at) : 'drag to seat'}</b></div>`
+    return `<div class="mem${S.pick === key ? ' pick' : ''}${at ? ' done' : ''}" draggable="true" data-act="pick" data-id="${key}" data-full="${esc(S.plan.names[key] || memName(g, k))}" style="--c:${color(key)}"><i class="dot"></i><span>${esc(S.plan.names[key] || memName(g, k))}</span>${c ? `<small>${c.seating === 'reserved' ? 'reserved' : 'free'}</small>` : '<small>host</small>'}<b>${at ? esc(at) : 'drag to seat'}</b></div>`
   }).join('')
 }
 function glist() {
   // a couple counts as "to seat" while either partner is, so they don't drift apart in the list
-  const waiting = new Set([...S.pairs].filter(([id]) => guest(id)?.attending && missing(id).length).map(([, p]) => p.i))
-  const open = x => x.m || waiting.has(S.pairs.get(x.g.id)?.i) ? 0 : 1
+  const waiting = new Set(S.guests.filter(g => g.attending && missing(g.id).length).map(g => unitOf(g.id)))
+  const open = x => waiting.has(unitOf(x.g.id)) ? 0 : 1
   const n = t => S.guests.filter(g => g.attending && (t === 'all' || g.type === t)).reduce((a, g) => a + missing(g.id).length, 0)
   $('#gt-f').innerHTML = [['all', 'All guest types'], ...Object.entries(TYPES)].map(([v, t]) => `<option value="${v}"${S.gt === v ? ' selected' : ''}>${t} (${n(v)} to seat)</option>`).join('')
   const q = S.gq.toLowerCase(), l = S.guests.filter(g => g.attending && ofType(g, S.gt) && (!q || g.name.toLowerCase().includes(q) || (g.comps || []).some(c => (c.name || '').toLowerCase().includes(q)))).map(g => ({ g, m: missing(g.id).length })).filter(x => !S.un || x.m).sort((a, b) => open(a) - open(b) || seq(a.g.id) - seq(b.g.id) || a.g.name.localeCompare(b.g.name))
-  $('#glist').innerHTML = l.map(({ g, m }) => `<div class="gw"><div class="chip${S.pick === g.id ? ' pick' : ''}${m ? '' : ' done'}" draggable="true" data-act="pick" data-id="${g.id}" data-full="${esc(g.name)}" style="--c:hsl(${hue(g.id)} 55% 62%)">${g.guests > 1 ? `<button class="tg" data-act="exp" data-id="${g.id}" title="Show / seat individually">${isExp(g) ? '▾' : '▸'}</button>` : ''}<i class="dot"></i><span>${esc(g.name)}</span><em>×${g.guests}</em><b>${m ? m + ' to seat' : '✓'}</b></div>${isExp(g) ? `<div class="mems">${members(g)}</div>` : ''}</div>`).join('') || '<div class="tip">Nobody to show.</div>'
+  let last = ''
+  const head = g => { const r = !S.pairs.has(g.id) && roleOf(g.id), t = r ? r.title : S.pairs.has(g.id) ? 'Principal Sponsors' : 'Others'; if (t === last) return ''; const first = !last; last = t; return first && t === 'Others' ? '' : `<h5 class="rh5">${r ? `<i style="--c:${roleColor(r.i)}"></i>` : ''}${esc(t)}</h5>` }
+  $('#glist').innerHTML = l.map(({ g, m }) => head(g) + `<div class="gw"><div class="chip${S.pick === g.id ? ' pick' : ''}${m ? '' : ' done'}" draggable="true" data-act="pick" data-id="${g.id}" data-full="${esc(g.name)}" style="--c:${color(g.id)}">${g.guests > 1 ? `<button class="tg" data-act="exp" data-id="${g.id}" title="Show / seat individually">${isExp(g) ? '▾' : '▸'}</button>` : ''}<i class="dot"></i><span>${esc(g.name)}</span><em>×${g.guests}</em><b>${m ? m + ' to seat' : '✓'}</b></div>${isExp(g) ? `<div class="mems">${members(g)}</div>` : ''}</div>`).join('') || '<div class="tip">Nobody to show.</div>'
   const h = $('#hint'); if (h) { h.hidden = !S.pick || !pgood(S.pick); if (!h.hidden) h.innerHTML = `Seating ${esc(pname(S.pick))} – click a table or a seat <button class="btn sm" data-act="pick" data-id="${S.pick}">Cancel</button>` }
 }
 function floor() {
@@ -340,7 +348,7 @@ function floor() {
   fl.innerHTML = p.items.map(i => `<div class="itm k-${i.kind}" data-id="${i.id}" style="left:${i.x}px;top:${i.y}px;width:${i.w}px;height:${i.h}px;${turn(i)}${look(i)}${S.sel === i.id ? 'outline:3px solid #B98A3E;' : ''}"><span>${esc(i.label)}</span>${handle(i.id)}</div>`).join('') +
     p.tables.map(t => {
       const g = geo(t), a = seatsOf(t.id), n = a.filter(Boolean).length
-      return `<div class="tbl${S.sel === t.id ? ' sel' : ''}" data-id="${t.id}" style="left:${t.x}px;top:${t.y}px;width:${g.w}px;height:${g.h}px;${turn(t)}"><div class="body ${t.shape}" style="left:${g.b.x}px;top:${g.b.y}px;width:${g.b.w}px;height:${g.b.h}px"><div style="${upright(t.ang)}"><b>${esc(t.name)}</b><br><small>${n}/${t.seats}</small></div></div>${g.p.map(([x, y], i) => { const k = a[i]; return `<i class="seat${k ? ' on' : ''}${k && !ofType(guest(key2(k)[0]), S.gt) ? ' dim' : ''}" data-i="${i}" data-t="${t.id}" style="${upright(t.ang)}left:${x}px;top:${y}px${k ? ';--c:hsl(' + hue(key2(k)[0]) + ' 55% 62%)' : ''}" data-full="${esc(k ? who(k) : 'Seat ' + (i + 1))}">${k ? esc(lab(k)) : ''}</i>` }).join('')}${handle(t.id)}</div>`
+      return `<div class="tbl${S.sel === t.id ? ' sel' : ''}" data-id="${t.id}" style="left:${t.x}px;top:${t.y}px;width:${g.w}px;height:${g.h}px;${turn(t)}"><div class="body ${t.shape}" style="left:${g.b.x}px;top:${g.b.y}px;width:${g.b.w}px;height:${g.b.h}px"><div style="${upright(t.ang)}"><b>${esc(t.name)}</b><br><small>${n}/${t.seats}</small></div></div>${g.p.map(([x, y], i) => { const k = a[i]; return `<i class="seat${k ? ' on' : ''}${k && !ofType(guest(key2(k)[0]), S.gt) ? ' dim' : ''}" data-i="${i}" data-t="${t.id}" style="${upright(t.ang)}left:${x}px;top:${y}px${k ? ';--c:' + color(k) : ''}" data-full="${esc(k ? who(k) : 'Seat ' + (i + 1))}">${k ? esc(lab(k)) : ''}</i>` }).join('')}${handle(t.id)}</div>`
     }).join('')
 }
 function insp() {
@@ -373,9 +381,9 @@ function seatPick(p, tid, at) { if (p.includes(':')) { const [g, k] = key2(p); r
 function autoSeat() {
   findPairs()
   const units = new Map()
-  S.guests.filter(g => g.attending && ofType(g, S.gt)).forEach(g => { const k = S.pairs.has(g.id) ? 'c' + S.pairs.get(g.id).i : g.id; units.set(k, [...units.get(k) || [], g]) })
+  S.guests.filter(g => g.attending && ofType(g, S.gt)).forEach(g => { const k = unitOf(g.id); units.set(k, [...units.get(k) || [], g]) })
   const size = u => u.reduce((a, g) => a + g.guests, 0), free = t => seatsOf(t.id).filter(v => !v).length
-  // couples first, in entourage order; then everyone else, biggest parties first
+  // couples, then each secondary role, in entourage order; then everyone else, biggest parties first
   ;[...units.values()].map(u => u.sort((a, b) => seq(a.id) - seq(b.id))).sort((a, b) => seq(a[0].id) - seq(b[0].id) || size(b) - size(a)).forEach(u => {
     const want = u.reduce((a, g) => a + missing(g.id).length, 0); if (!want) return
     const mate = S.plan.tables.find(t => seatsOf(t.id).some(v => v && u.some(g => g.id === key2(v)[0])))   // join a partner already seated

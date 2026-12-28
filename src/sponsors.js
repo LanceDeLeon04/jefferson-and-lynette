@@ -81,3 +81,21 @@ export function couples(entourage, rows) {
     }
   return map
 }
+
+// Secondary sponsor roles: "rsvpId:place" -> { i: role number, pos: place in the role, title }
+export function roles(entourage, rows) {
+  const map = new Map(), byKey = new Map(rows.map(r => [r.key, r])), titles = []
+  for (const g of entourage.filter(g => g.part === 'secondary')) {
+    const title = g.title || 'Secondary Sponsor'
+    if (!titles.includes(title)) titles.push(title)
+    g.items.flatMap(x => x.split(/\s*&\s*/)).forEach((n, pos) => {
+      const r = byKey.get(nameKey(n))
+      if (r?.person && (r.linked || r.sure === 2) && !map.has(personRef(r.person))) map.set(personRef(r.person), { i: titles.indexOf(title), pos, title })
+    })
+  }
+  return map
+}
+
+// one colour per role, chosen to stay apart from each other
+const ROLE_COLORS = ['#e6194b', '#3cb44b', '#ffd11a', '#4363d8', '#f58231', '#911eb4', '#2fc4d6', '#f032e6', '#9acd32', '#f7a1c4', '#00807a', '#b08cff', '#9a6324', '#808000', '#000075', '#808080']
+export const roleColor = i => ROLE_COLORS[i % ROLE_COLORS.length]
