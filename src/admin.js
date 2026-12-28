@@ -1,6 +1,7 @@
 import { SUPABASE_URL as SU, SUPABASE_KEY as SK } from './config.js'
 import { PARTS, loadEntourage, saveEntourage } from './entourage-data.js'
 import { review, personRef, nameKey, couples } from './sponsors.js'
+import { buildLists } from './lists.js'
 const cloud = !!(SU && SK), logo = new URL('./assets/logo.webp', import.meta.url).href
 const $ = (s, r = document) => r.querySelector(s)
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]))
@@ -8,7 +9,7 @@ const uid = () => Math.random().toString(36).slice(2, 9)
 const LS = (k, v) => v === undefined ? JSON.parse(localStorage.getItem(k) || 'null') : localStorage.setItem(k, JSON.stringify(v))
 const app = $('#app')
 let sb
-const S = { tab: 'guests', guests: [], plan: null, dirty: false, saved: '', sel: null, pick: null, q: '', f: 'all', gq: '', gt: 'all', tf: 'all', un: true, exp: {}, zoom: 0, edit: null, ent: [], edirty: false, esaved: '', pairs: new Map() }
+const S = { tab: 'guests', guests: [], plan: null, dirty: false, saved: '', sel: null, pick: null, q: '', f: 'all', gq: '', gt: 'all', tf: 'all', un: true, exp: {}, zoom: 0, edit: null, ent: [], edirty: false, esaved: '', pairs: new Map(), ls: { role: 'all', status: true, table: true, declined: false } }
 
 // ---------- data ----------
 const TYPES = { parent: 'Parent', principal: 'Principal Sponsor', secondary: 'Secondary Sponsor', guest: 'Guest' }
@@ -98,7 +99,7 @@ function login(msg = '') {
 }
 function shell() {
   app.innerHTML = `<header class="top"><div class="brand"><img src="${logo}" alt=""><b>Jefferson &amp; Lynette</b><span>Admin</span></div>
-<nav class="tabs"><button data-act="tab" data-v="guests">Guests</button><button data-act="tab" data-v="plan">Seating plan</button><button data-act="tab" data-v="ent">Entourage</button></nav>
+<nav class="tabs"><button data-act="tab" data-v="guests">Guests</button><button data-act="tab" data-v="plan">Seating plan</button><button data-act="tab" data-v="ent">Entourage</button><button data-act="tab" data-v="lists">Lists</button></nav>
 <div class="act"><span id="st"></span><button class="btn" data-act="save" id="sv">Save layout</button>${cloud ? '<button class="btn ghost" data-act="out">Sign out</button>' : ''}</div></header>
 ${cloud ? '' : '<div class="note">Supabase isn’t configured – data is kept in this browser only.</div>'}
 <main id="main"></main>
@@ -119,8 +120,8 @@ async function init() {
 }
 function render() {
   document.querySelectorAll('.tabs button').forEach(b => b.classList.toggle('on', b.dataset.v === S.tab))
-  const sv = $('#sv'); sv.hidden = S.tab === 'guests'; sv.textContent = S.tab === 'ent' ? 'Save entourage' : 'Save layout'; status()
-  S.tab === 'guests' ? viewGuests() : S.tab === 'ent' ? viewEnt() : viewPlan()
+  const sv = $('#sv'); sv.hidden = S.tab === 'guests' || S.tab === 'lists'; sv.textContent = S.tab === 'ent' ? 'Save entourage' : 'Save layout'; status()
+  S.tab === 'guests' ? viewGuests() : S.tab === 'ent' ? viewEnt() : S.tab === 'lists' ? viewLists() : viewPlan()
 }
 
 // ---------- guests ----------
@@ -144,9 +145,40 @@ function openDlg(id) {
   $('#gt').textContent = id ? 'Edit guest' : 'Add guest'; f.name.value = g.name; f.type.value = g.type || 'guest'; f.att.value = g.attending ? '1' : '0'; f.n.value = g.guests; f.msg.value = g.message; $('#dlg').showModal()
 }
 function csv() {
-  const w = where(), q = v => '"' + String(v ?? '').replace(/"/g, '""') + '"'
-  const out = [['Name', 'Type', 'Reply', 'Party', 'Companions', 'Seating', 'Message', 'Received'], ...S.guests.map(g => [g.name, TYPES[g.type] || 'Guest', g.attending ? 'Attending' : 'Declined', g.guests, (g.comps || []).map(c => c.name + ' (' + (c.seating === 'reserved' ? 'reserved' : 'free') + ')').join('; '), g.attending ? Object.entries(w[g.id] || {}).map(([t, c]) => t + ' x' + c).join('; ') : '', g.message, g.at || ''])].map(r => r.map(q).join(',')).join('\n')
-  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob(['\ufeff' + out], { type: 'text/csv' })); a.download = 'guest-list.csv'; a.click()
+  const w = where()
+  const out = [['Name', 'Type', 'Reply', 'Party', 'Companions', 'Seating', 'Message', 'Received'], ...S.guests.map(g => [g.name, TYPES[g.type] || 'Guest', g.attending ? 'Attending' : 'Declined', g.guests, (g.comps || []).map(c => c.name + ' (' + (c.seating === 'reserved' ? 'reserved' : 'free') + ')').join('; '), g.attending ? Object.entries(w[g.id] || {}).map(([t, c]) => t + ' x' + c).join('; ') : '', g.message, g.at || ''])]
+  download('guest-list.csv', out)
+}
+function download(file, rows) {
+  const q = v => { const s = String(v ?? ''); return '"' + (/^[=+\-@]/.test(s) ? "'" + s : s).replace(/"/g, '""') + '"' }
+  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob(['\ufeff' + rows.map(r => r.map(q).join(',')).join('\n')], { type: 'text/csv' })); a.download = file; a.click()
+}
+
+// ---------- lists by role ----------
+const lists = () => buildLists(S.ent, S.guests, review(S.ent, S.guests, S.plan.sponsors).rows, seatedAt)
+// the current choice: 'all', 'part:<section>' or 'role:<group title>'
+function chosen(all) {
+  const [kind, v] = S.ls.role.split(/:(.*)/s)
+  return all.filter(s => kind !== 'part' || s.key === v)
+    .map(s => ({ ...s, groups: s.groups.map(g => ({ ...g, people: g.people.filter(p => S.ls.declined || p.status !== 'Declined') })).filter(g => g.people.length && (kind !== 'role' || g.title === v)) }))
+    .filter(s => s.groups.length)
+}
+const cols = () => [['Name', 'name'], ['Role', 'role'], ...(S.ls.status ? [['RSVP', 'status']] : []), ...(S.ls.table ? [['Table', 'table']] : [])]
+function viewLists() {
+  const all = lists(), opt = (v, t) => `<option value="${esc(v)}"${S.ls.role === v ? ' selected' : ''}>${esc(t)}</option>`
+  const pick = opt('all', 'Everyone') + all.map(s => `<optgroup label="${esc(s.title)}">${opt('part:' + s.key, 'All – ' + s.title)}${s.groups.length > 1 ? [...new Set(s.groups.map(g => g.title))].map(t => opt('role:' + t, t)).join('') : ''}</optgroup>`).join('')
+  const show = chosen(all), c = cols(), total = show.reduce((a, s) => a + s.groups.reduce((b, g) => b + g.people.length, 0), 0)
+  $('#main').innerHTML = `<div class="lists"><div class="bar"><select id="lr" aria-label="Which list">${pick}</select>${[['status', 'RSVP'], ['table', 'Table'], ['declined', 'Include declined']].map(([k, t]) => `<label class="opt"><input type="checkbox" data-ls="${k}"${S.ls[k] ? ' checked' : ''}> ${t}</label>`).join('')}<button class="btn" data-act="lprint">Print / Save as PDF</button><button class="btn ghost" data-act="lcsv">Download CSV</button></div>
+<div class="ph"><h2>Jefferson &amp; Lynette</h2></div><p class="count">${total} ${total === 1 ? 'person' : 'people'}</p>` +
+    show.map(s => `<section><h3>${esc(s.title)}</h3>${s.groups.map(g => `${g.title !== s.title ? `<h4>${esc(g.title)} (${g.people.length})</h4>` : ''}<table><thead><tr><th>#</th>${c.map(([t]) => `<th>${t}</th>`).join('')}</tr></thead><tbody>${g.people.map((p, i) => `<tr><td>${i + 1}</td>${c.map(([, k]) => `<td>${esc(p[k] || '—')}</td>`).join('')}</tr>`).join('')}</tbody></table>`).join('')}</section>`).join('') +
+    (total ? '' : '<div class="empty">Nobody to list.</div>') + '</div>'
+  $('#lr').onchange = e => { S.ls.role = e.target.value; viewLists() }
+  document.querySelectorAll('[data-ls]').forEach(b => b.onchange = e => { S.ls[b.dataset.ls] = e.target.checked; viewLists() })
+}
+function listCsv() {
+  const c = cols(), out = [['Section', 'Group', ...c.map(([t]) => t)]]
+  chosen(lists()).forEach(s => s.groups.forEach(g => g.people.forEach(p => out.push([s.title, g.title, ...c.map(([, k]) => p[k])]))))
+  download('wedding-list.csv', out)
 }
 
 // ---------- sponsors & parents ----------
@@ -406,7 +438,7 @@ const acts = {
   tab: b => { S.tab = b.dataset.v; render() },
   save: async () => { if (S.tab === 'ent') return saveEnt(); try { await db.savePlan(S.plan); S.dirty = false; S.saved = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }); status(); toast('Layout saved') } catch (e) { toast('Save failed: ' + e.message) } },
   out: async () => { await sb?.auth.signOut(); location.reload() },
-  sponsors: () => sponsorDlg(), new: () => openDlg(), edit: b => openDlg(b.dataset.id), dclose: () => $('#dlg').close(), csv,
+  lprint: () => print(), lcsv: listCsv, sponsors: () => sponsorDlg(), new: () => openDlg(), edit: b => openDlg(b.dataset.id), dclose: () => $('#dlg').close(), csv,
   del: async b => { const g = guest(b.dataset.id); if (!await ask('Delete the reply from ' + g.name + '? This can’t be undone.', { title: 'Delete reply', ok: 'Delete', danger: true })) return; try { await delGuest(g.id); if (clean()) dirty(); render() } catch (e) { toast(e.message) } },
   pick: b => { S.pick = S.pick === b.dataset.id ? null : b.dataset.id; glist() },
   exp: b => { const g = guest(b.dataset.id); S.exp[g.id] = !isExp(g); glist() },
